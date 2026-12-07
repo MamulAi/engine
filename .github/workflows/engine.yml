@@ -1,0 +1,36 @@
+name: MamulAI engine
+on:
+  schedule:
+    - cron: "*/30 * * * *"   # collect every 30 minutes
+    - cron: "0 4 * * *"      # digest 08:00 Yerevan
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "collect or digest"
+        default: "collect"
+concurrency:
+  group: engine
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q requests==2.32.3 feedparser==6.0.11
+      - name: Run
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AI_MODEL: ${{ vars.AI_MODEL }}
+        run: |
+          MODE="${{ github.event.inputs.mode }}"
+          if [ -z "$MODE" ]; then
+            if [ "${{ github.event.schedule }}" = "0 4 * * *" ]; then MODE=digest; else MODE=collect; fi
+          fi
+          python scripts/engine.py "$MODE"
