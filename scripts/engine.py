@@ -133,8 +133,11 @@ def clean(t):
 
 def find_feed(site):
     cache = json.loads(setting("feeds") or "{}")
-    if site in cache:
-        return cache[site]
+    hit = cache.get(site)
+    if hit and not hit.startswith("none:"):
+        return hit
+    if hit == "none:" + NOW.strftime("%Y-%m-%d"):
+        return None  # retry sites without a feed once a day
     feed = None
     try:
         page = requests.get(site, headers=UA, timeout=20).text
@@ -152,7 +155,7 @@ def find_feed(site):
                 break
         except requests.RequestException:
             continue
-    cache[site] = feed
+    cache[site] = feed or "none:" + NOW.strftime("%Y-%m-%d")
     setting("feeds", json.dumps(cache))
     return feed
 
