@@ -1,0 +1,295 @@
+"""MamulAI engine.
+
+python engine.py collect  - every 30 min: Telegram commands, new sign-up alerts, news collection, name matching, AI check
+python engine.py digest   - 08:00 Yerevan: morning summary to each approved subscriber
+"""
+import html, json, os, re, sys, time
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urljoin
+
+import feedparser
+import requests
+
+SB = os.environ["SUPABASE_URL"].rstrip("/") + "/rest/v1"
+SBH = {"apikey": os.environ["SUPABASE_SECRET_KEY"], "Authorization": "Bearer " + os.environ["SUPABASE_SECRET_KEY"],
+       "Content-Type": "application/json"}
+TG = "https://api.telegram.org/bot" + os.environ["TELEGRAM_BOT_TOKEN"]
+AI_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
+MODEL = os.environ.get("AI_MODEL") or "claude-haiku-4-5"
+UA = {"User-Agent": "MamulAI-monitor/1.0 (+https://mamulai.github.io)"}
+HERE = os.path.dirname(os.path.abspath(__file__))
+NOW = datetime.now(timezone.utc)
+SENT = {"pos": "Դրական", "neg": "Քննադատական", "neu": "Չեզոք"}
+AI_DOWN = ""
+
+
+# ---------- Supabase ----------
+def sb_get(table, query=""):
+    r = requests.get(f"{SB}/{table}?{query}", headers=SBH, timeout=30)
+    r.raise_for_status()
+    return r.json()
+
+
+def sb_post(table, rows, upsert_on=None):
+    h = dict(SBH, Prefer="return=minimal" + (",resolution=ignore-duplicates" if upsert_on else ""))
+    url = f"{SB}/{table}" + (f"?on_conflict={upsert_on}" if upsert_on else "")
+    r = requests.post(url, headers=h, data=json.dumps(rows), timeout=30)
+    r.raise_for_status()
+
+
+def sb_patch(table, query, values):
+    r = requests.patch(f"{SB}/{table}?{query}", headers=dict(SBH, Prefer="return=minimal"), data=json.dumps(values), timeout=30)
+    r.raise_for_status()
+
+
+def setting(key, value=None):
+    if value is None:
+        rows = sb_get("settings", f"key=eq.{key}&select=value")
+        return rows[0]["value"] if rows else None
+    sb_post("settings", [{"key": key, "value": str(value)}], upsert_on="key")
+    sb_patch("settings", f"key=eq.{key}", {"value": str(value)})
+
+
+# ---------- Telegram ----------
+def tg(chat_id, text):
+    if not chat_id:
+        return
+    for chunk in [text[i:i + 3900] for i in range(0, len(text), 3900)]:
+        for attempt in range(3):
+            try:
+                r = requests.post(f"{TG}/sendMessage", timeout=30, json={
+                    "chat_id": chat_id, "text": chunk, "parse_mode": "HTML", "disable_web_page_preview": True})
+                if r.ok:
+                    break
+                print("telegram error", r.status_code)
+            except requests.RequestException as e:
+                print("telegram retry", type(e).__name__)
+            time.sleep(2)
+
+
+def handle_updates():
+    offset = int(setting("tg_offset") or 0)
+    r = requests.get(f"{TG}/getUpdates", params={"offset": offset + 1, "timeout": 0}, timeout=30).json()
+    admin = setting("admin_chat_id")
+    for u in r.get("result", []):
+        offset = max(offset, u["update_id"])
+        m = u.get("message") or {}
+        chat, text = m.get("chat", {}).get("id"), (m.get("text") or "").strip()
+        if not chat or not text:
+            continue
+        if text.startswith("/start"):
+            code = text[6:].strip()
+            if code.startswith("admin_") and not admin and code[6:] == (setting("admin_code") or "-"):
+                setting("admin_chat_id", chat)
+                admin = str(chat)
+                tg(chat, "Դուք MamulAI-ի ադմինն եք։ Նոր հայտերի մասին ծանուցումներ կստանաք այստեղ։\n/approve ID՝ հաստատել, /reject ID՝ մերժել, /pending՝ սպասող հայտեր։")
+            elif code and re.fullmatch(r"[A-Za-z0-9]{6,32}", code):
+                rows = sb_get("signups", f"link_code=eq.{code}&select=id,status")
+                if rows:
+                    sb_patch("signups", f"id=eq.{rows[0]['id']}", {"telegram_chat_id": chat})
+                    note = "Մոնիթորինգն ակտիվ է։" if rows[0]["status"] == "approved" else "Հայտը ստուգվում է, ակտիվացնելուց հետո կտեղեկացնենք։"
+                    tg(chat, "Telegram-ը կապված է ձեր MamulAI հաշվին։ " + note)
+                else:
+                    tg(chat, "Կոդը չգտնվեց։ Գրանցվեք https://mamulai.github.io կայքում։")
+            else:
+                tg(chat, "Բարի գալուստ MamulAI։ Գրանցվեք https://mamulai.github.io կայքում, և ամեն առավոտ կստանաք մամուլի ամփոփումը։")
+        elif admin and str(chat) == str(admin):
+            admin_command(chat, text)
+    setting("tg_offset", offset)
+
+
+def admin_command(chat, text):
+    m = re.match(r"/(approve|reject)\s+(\d+)", text)
+    if m:
+        status = "approved" if m.group(1) == "approve" else "rejected"
+        rows = sb_get("signups", f"id=eq.{m.group(2)}&select=id,username,telegram_chat_id")
+        if not rows:
+            return tg(chat, "Այդ համարով հայտ չկա։")
+        sb_patch("signups", f"id=eq.{m.group(2)}", {"status": status})
+        tg(chat, f"Հայտ #{m.group(2)} ({html.escape(rows[0]['username'])})՝ {'հաստատված' if status == 'approved' else 'մերժված'}։")
+        if status == "approved":
+            tg(rows[0]["telegram_chat_id"], "Ձեր MamulAI մոնիթորինգն ակտիվացված է։ Առաջին ամփոփումը կստանաք վաղը ժամը 08:00-ին։")
+    elif text.startswith("/pending"):
+        rows = sb_get("signups", "status=eq.new&select=id,username,names&order=id")
+        tg(chat, "\n".join(f"#{r['id']} {html.escape(r['username'])}՝ " + ", ".join(html.escape(n['name']) for n in r["names"]) for r in rows) or "Սպասող հայտ չկա։")
+
+
+def alert_new_signups():
+    admin = setting("admin_chat_id")
+    if not admin:
+        return
+    for s in sb_get("signups", "notified=eq.false&select=*&order=id"):
+        names = "\n".join(f"• {html.escape(n['name'])} ({'կազմ.' if n.get('type') == 'org' else 'անձ'}) {html.escape(n.get('details') or '')}" for n in s["names"])
+        org = f"\nԿազմակերպություն՝ {html.escape(s['org_name'] or '')}, ՀՎՀՀ {s['tin'] or ''}" if s["subscriber_type"] == "org" else ""
+        tg(admin, f"<b>Նոր հայտ #{s['id']}</b>\nՕգտանուն՝ {html.escape(s['username'])}\nEmail՝ {html.escape(s['email'])}\nՀեռախոս՝ {html.escape(s['phone'])}{org}\nՀետևել՝\n{names}\n\nՀաստատել՝ /approve {s['id']}\nՄերժել՝ /reject {s['id']}")
+        sb_patch("signups", f"id=eq.{s['id']}", {"notified": True})
+
+
+# ---------- Collection ----------
+def clean(t):
+    t = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", t or "", flags=re.S | re.I)
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", t))).strip()
+
+
+def find_feed(site):
+    cache = json.loads(setting("feeds") or "{}")
+    if site in cache:
+        return cache[site]
+    feed = None
+    try:
+        page = requests.get(site, headers=UA, timeout=20).text
+        m = re.search(r'<link[^>]+type=["\']application/(?:rss|atom)\+xml["\'][^>]*>', page, re.I)
+        if m:
+            href = re.search(r'href=["\']([^"\']+)', m.group(0))
+            feed = urljoin(site, href.group(1)) if href else None
+    except requests.RequestException:
+        pass
+    for path in ([] if feed else ["rss", "feed", "rss.xml", "feed/", "rss/"]):
+        url = urljoin(site, path)
+        try:
+            if feedparser.parse(requests.get(url, headers=UA, timeout=15).content).entries:
+                feed = url
+                break
+        except requests.RequestException:
+            continue
+    cache[site] = feed
+    setting("feeds", json.dumps(cache))
+    return feed
+
+
+def collect_articles():
+    src = json.load(open(os.path.join(HERE, "sources.json"), encoding="utf-8"))
+    rows, since = [], NOW - timedelta(hours=36)
+    for site in src["sites"]:
+        feed = find_feed(site)
+        if not feed:
+            print("no feed:", site)
+            continue
+        try:
+            entries = feedparser.parse(requests.get(feed, headers=UA, timeout=20).content).entries
+        except requests.RequestException as e:
+            print("feed failed:", site, type(e).__name__)
+            continue
+        for e in entries[:60]:
+            t = e.get("published_parsed") or e.get("updated_parsed")
+            pub = datetime(*t[:6], tzinfo=timezone.utc) if t else NOW
+            if pub < since or not e.get("link"):
+                continue
+            rows.append({"url": e.link[:600], "source": site, "title": clean(e.get("title"))[:500],
+                         "body": clean(e.get("summary") or e.get("description"))[:4000], "published_at": pub.isoformat()})
+    for ch in src.get("telegram", []):
+        try:
+            page = requests.get(f"https://t.me/s/{ch}", headers=UA, timeout=20).text
+        except requests.RequestException:
+            continue
+        for post, body in re.findall(r'data-post="([^"]+)".*?<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>', page, re.S)[-30:]:
+            text = clean(body)
+            rows.append({"url": f"https://t.me/{post}", "source": f"t.me/{ch}", "title": text[:160], "body": text[:4000], "published_at": NOW.isoformat()})
+    for i in range(0, len(rows), 200):
+        sb_post("articles", rows[i:i + 200], upsert_on="url")
+    print("articles seen:", len(rows))
+
+
+# ---------- Matching + AI ----------
+def name_regex(n):
+    words = [w for w in re.findall(r"[\w\-]+", n["name"]) if len(w) >= 3]
+    if not words:
+        return None
+    key = words[-1] if n.get("type") != "org" else words[0]
+    stem = key[:-1] if n.get("type") == "org" and len(key) > 5 else key
+    return re.compile(r"(?<![\w])" + re.escape(stem), re.I)
+
+
+def ai_check(name, article):
+    global AI_DOWN
+    if not AI_KEY or AI_DOWN:
+        return None
+    prompt = (f"Monitored {'organization' if name.get('type') == 'org' else 'person'}: {name['name']}"
+              f"{' — ' + name['details'] if name.get('details') else ''}\n\nArticle title: {article['title']}\n"
+              f"Article text: {article['body'][:3000]}\n\nIs this article about this exact {'organization' if name.get('type') == 'org' else 'person'} "
+              "(not someone else with a similar name)? Reply ONLY with JSON: "
+              '{"relevant": true|false, "sentiment": "pos"|"neu"|"neg" (tone toward the monitored name), '
+              '"summary": "1-2 sentence summary in Armenian of what the article says about them"}')
+    for attempt in range(3):
+        try:
+            r = requests.post("https://api.anthropic.com/v1/messages", timeout=60, headers={
+                "x-api-key": AI_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+                json={"model": MODEL, "max_tokens": 300, "messages": [{"role": "user", "content": prompt}]})
+            if r.status_code in (400, 401, 403) and re.search(r"credit|billing|api-key|authentication|permission", r.text, re.I):
+                AI_DOWN = f"{r.status_code}"
+                return None
+            r.raise_for_status()
+            txt = r.json()["content"][0]["text"]
+            return json.loads(txt[txt.find("{"): txt.rfind("}") + 1])
+        except (requests.RequestException, ValueError, KeyError) as e:
+            print("ai retry", type(e).__name__)
+            time.sleep(3)
+    return None
+
+
+def match_mentions():
+    subs = sb_get("signups", "status=eq.approved&select=id,names")
+    if not subs:
+        return
+    since = (NOW - timedelta(hours=2)).isoformat()
+    arts = sb_get("articles", f"fetched_at=gte.{since}&select=id,title,body,url,source&limit=2000")
+    done = {(m["signup_id"], m["subject"], m["article_id"]) for m in sb_get("mentions", f"created_at=gte.{since}&select=signup_id,subject,article_id&limit=5000")}
+    new = 0
+    for s in subs:
+        for n in s["names"]:
+            rx = name_regex(n)
+            if not rx:
+                continue
+            for a in arts:
+                if (s["id"], n["name"], a["id"]) in done or not rx.search(a["title"] + " " + a["body"]):
+                    continue
+                res = ai_check(n, a)
+                row = {"signup_id": s["id"], "subject": n["name"], "article_id": a["id"],
+                       "relevant": bool(res["relevant"]) if res else None,
+                       "sentiment": res.get("sentiment") if res else None,
+                       "summary": (res.get("summary") or "")[:600] if res else None}
+                sb_post("mentions", [row], upsert_on="signup_id,subject,article_id")
+                new += 1
+    print("new mentions:", new)
+    if AI_DOWN:
+        admin = setting("admin_chat_id")
+        if admin and setting("ai_down_alert") != NOW.strftime("%Y-%m-%d"):
+            tg(admin, f"AI-ն հասանելի չէ ({AI_DOWN})։ Հավանաբար Anthropic-ի բալանսը սպառվել է։ Հիշատակումները պահվում են առանց ամփոփման։")
+            setting("ai_down_alert", NOW.strftime("%Y-%m-%d"))
+
+
+# ---------- Morning digest ----------
+def digest():
+    since = (NOW - timedelta(hours=24)).isoformat()
+    for s in sb_get("signups", "status=eq.approved&telegram_chat_id=not.is.null&select=id,telegram_chat_id,names"):
+        ms = sb_get("mentions", f"signup_id=eq.{s['id']}&sent=eq.false&created_at=gte.{since}&or=(relevant.is.true,relevant.is.null)"
+                                "&select=id,subject,sentiment,summary,articles(title,url,source)&order=id")
+        lines = [f"<b>MamulAI · Մամուլը ձեր մասին</b>\n{(NOW + timedelta(hours=4)).strftime('%d.%m.%Y')}"]
+        for n in s["names"]:
+            mine = [m for m in ms if m["subject"] == n["name"]]
+            lines.append(f"\n<b>{html.escape(n['name'])}</b>՝ {len(mine)} հիշատակում")
+            if mine:
+                c = {k: sum(1 for m in mine if m["sentiment"] == k) for k in SENT}
+                lines.append(" · ".join(f"{SENT[k]} {c[k]}" for k in SENT if c[k]))
+            for m in mine[:12]:
+                a = m.get("articles") or {}
+                tag = SENT.get(m["sentiment"], "Չստուգված")
+                lines.append(f"• [{tag}] <a href=\"{html.escape(a.get('url', ''))}\">{html.escape(a.get('title', '')[:140])}</a>"
+                             + (f"\n  {html.escape(m['summary'])}" if m.get("summary") else ""))
+        tg(s["telegram_chat_id"], "\n".join(lines))
+        if ms:
+            sb_patch("mentions", "id=in.(" + ",".join(str(m["id"]) for m in ms) + ")", {"sent": True})
+
+
+if __name__ == "__main__":
+    mode = sys.argv[1] if len(sys.argv) > 1 else "collect"
+    if mode == "collect":
+        for step in (handle_updates, alert_new_signups, collect_articles, match_mentions):
+            try:
+                step()
+            except Exception as e:  # keep the other steps running
+                code = getattr(getattr(e, "response", None), "status_code", "")
+                print(step.__name__, "failed:", type(e).__name__, code)
+    elif mode == "digest":
+        handle_updates()
+        digest()
