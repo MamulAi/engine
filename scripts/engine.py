@@ -25,6 +25,7 @@ AI_DOWN = ""
 
 # ---------- Supabase ----------
 def sb_get(table, query=""):
+    query = query.replace("+", "%2B")  # timestamps like +00:00 would otherwise become spaces
     r = requests.get(f"{SB}/{table}?{query}", headers=SBH, timeout=30)
     r.raise_for_status()
     return r.json()
@@ -242,8 +243,12 @@ def scrape_site(site, since):
             continue
         seen.add(url)
         cand.append((url, text))
-    known = {a["url"] for a in sb_get("articles", f"source=eq.{requests.utils.quote(site, safe='')}"
-                                                   f"&fetched_at=gte.{(NOW - timedelta(days=3)).isoformat()}&select=url&limit=3000")}
+    try:
+        known = {a["url"] for a in sb_get("articles", f"source=eq.{requests.utils.quote(site, safe='')}"
+                                                       f"&fetched_at=gte.{(NOW - timedelta(days=3)).isoformat()}&select=url&limit=3000")}
+    except requests.RequestException as e:
+        print("known urls failed:", site, getattr(getattr(e, "response", None), "status_code", ""))
+        known = set()
     cand = [c for c in cand if c[0] not in known][:30]
     with ThreadPoolExecutor(6) as ex:
         arts = [a for a in ex.map(lambda c: _article(*c), cand) if a]
