@@ -160,13 +160,109 @@ def find_feed(site):
     return feed
 
 
+
+# ---------- Homepage scraping (sites without RSS) ----------
+from concurrent.futures import ThreadPoolExecutor
+from html.parser import HTMLParser
+from urllib.parse import urlparse
+
+ARTICLE_PATH = re.compile(r"/\d{4,}|/20\d\d[/-]\d\d|/(news|article|lrahos|hodvac|post)s?/[^/]+", re.I)
+
+
+class _Links(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links, self._href, self._text = [], None, []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            self._href, self._text = dict(attrs).get("href"), []
+
+    def handle_data(self, data):
+        if self._href is not None:
+            self._text.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self._href:
+            self.links.append((self._href, " ".join("".join(self._text).split())))
+            self._href = None
+
+
+def _host(u):
+    return urlparse(u).netloc.lower().removeprefix("www.")
+
+
+def _meta(page, *names):
+    for n in names:
+        m = re.search(r'<meta[^>]+(?:property|name|itemprop)=["\']' + re.escape(n) + r'["\'][^>]*>', page, re.I)
+        if m:
+            c = re.search(r'content=["\']([^"\']*)', m.group(0), re.I)
+            if c and c.group(1).strip():
+                return html.unescape(c.group(1)).strip()
+    return ""
+
+
+def _article(url, anchor):
+    try:
+        r = requests.get(url, headers=UA, timeout=20)
+        r.encoding = r.apparent_encoding if not r.encoding or r.encoding.lower() == "iso-8859-1" else r.encoding
+        page = r.text
+    except requests.RequestException:
+        return None
+    title = _meta(page, "og:title", "twitter:title") or anchor
+    desc = _meta(page, "og:description", "description")
+    paras = " ".join(clean(p) for p in re.findall(r"<p[^>]*>(.*?)</p>", page, re.S | re.I)[:40])
+    pub = _meta(page, "article:published_time", "datePublished", "pubdate")
+    try:
+        when = datetime.fromisoformat(pub.replace("Z", "+00:00")) if pub else NOW
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone(timedelta(hours=4)))
+    except ValueError:
+        when = NOW
+    return {"url": url[:600], "title": clean(title)[:500], "body": (desc + " " + paras).strip()[:4000],
+            "published_at": when.isoformat()}
+
+
+def scrape_site(site, since):
+    try:
+        r = requests.get(site, headers=UA, timeout=20)
+        r.encoding = r.apparent_encoding if not r.encoding or r.encoding.lower() == "iso-8859-1" else r.encoding
+    except requests.RequestException as e:
+        print("homepage failed:", site, type(e).__name__)
+        return []
+    if not r.ok:
+        print("homepage failed:", site, r.status_code)
+        return []
+    p = _Links()
+    p.feed(r.text)
+    host, seen, cand = _host(site), set(), []
+    for href, text in p.links:
+        url = urljoin(site, href).split("#")[0]
+        if _host(url) != host or url in seen or len(text) < 20 or not ARTICLE_PATH.search(urlparse(url).path):
+            continue
+        seen.add(url)
+        cand.append((url, text))
+    known = {a["url"] for a in sb_get("articles", f"source=eq.{requests.utils.quote(site, safe='')}"
+                                                   f"&fetched_at=gte.{(NOW - timedelta(days=3)).isoformat()}&select=url&limit=3000")}
+    cand = [c for c in cand if c[0] not in known][:30]
+    with ThreadPoolExecutor(6) as ex:
+        arts = [a for a in ex.map(lambda c: _article(*c), cand) if a]
+    out = []
+    for a in arts:
+        if datetime.fromisoformat(a["published_at"]) >= since and a["title"]:
+            a["source"] = site
+            out.append(a)
+    print("scraped:", site, len(cand), "new links,", len(out), "kept")
+    return out
+
+
 def collect_articles():
     src = json.load(open(os.path.join(HERE, "sources.json"), encoding="utf-8"))
     rows, since = [], NOW - timedelta(hours=36)
     for site in src["sites"]:
         feed = find_feed(site)
         if not feed:
-            print("no feed:", site)
+            rows.extend(scrape_site(site, since))
             continue
         try:
             entries = feedparser.parse(requests.get(feed, headers=UA, timeout=20).content).entries
