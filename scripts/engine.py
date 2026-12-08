@@ -261,37 +261,74 @@ def scrape_site(site, since):
     return out
 
 
+def read_feed(site, feed, since):
+    try:
+        entries = feedparser.parse(requests.get(feed, headers=UA, timeout=20).content).entries
+    except requests.RequestException as e:
+        print("feed failed:", site, type(e).__name__)
+        return []
+    out = []
+    for e in entries[:60]:
+        t = e.get("published_parsed") or e.get("updated_parsed")
+        pub = datetime(*t[:6], tzinfo=timezone.utc) if t else NOW
+        if pub < since or not e.get("link"):
+            continue
+        out.append({"url": e.link[:600], "source": site, "title": clean(e.get("title"))[:500],
+                    "body": clean(e.get("summary") or e.get("description"))[:4000], "published_at": pub.isoformat()})
+    return out
+
+
+def read_telegram(ch, since):
+    try:
+        r = requests.get(f"https://t.me/s/{ch}", headers=UA, timeout=20)
+    except requests.RequestException as e:
+        print("telegram failed:", ch, type(e).__name__)
+        return []
+    out = []
+    for chunk in r.text.split('data-post="')[1:]:
+        post = chunk[:chunk.index('"')]
+        if not post.lower().startswith(ch.lower() + "/"):
+            continue
+        m = re.search(r'<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>', chunk, re.S)
+        if not m:
+            continue  # photo/video without text
+        text = clean(m.group(1))
+        t = re.search(r'<time[^>]+datetime="([^"]+)"', chunk)
+        try:
+            pub = datetime.fromisoformat(t.group(1)) if t else NOW
+        except ValueError:
+            pub = NOW
+        if pub < since or len(text) < 30:
+            continue
+        out.append({"url": f"https://t.me/{post}", "source": f"t.me/{ch}", "title": text[:160],
+                    "body": text[:4000], "published_at": pub.isoformat()})
+    print("telegram:", ch, len(out) if r.ok and "tgme_widget_message" in r.text else f"no public posts ({r.status_code})")
+    return out
+
+
 def collect_articles():
     src = json.load(open(os.path.join(HERE, "sources.json"), encoding="utf-8"))
-    rows, since = [], NOW - timedelta(hours=36)
-    for site in src["sites"]:
-        feed = find_feed(site)
-        if not feed:
-            rows.extend(scrape_site(site, since))
-            continue
+    since = NOW - timedelta(hours=36)
+    feeds = {site: find_feed(site) for site in src["sites"]}  # sequential: shares one settings cache
+    jobs = [(read_feed, (site, f, since)) if f else (scrape_site, (site, since)) for site, f in feeds.items()]
+    jobs += [(read_telegram, (ch, since)) for ch in src.get("telegram", [])]
+
+    def run(job):
         try:
-            entries = feedparser.parse(requests.get(feed, headers=UA, timeout=20).content).entries
-        except requests.RequestException as e:
-            print("feed failed:", site, type(e).__name__)
-            continue
-        for e in entries[:60]:
-            t = e.get("published_parsed") or e.get("updated_parsed")
-            pub = datetime(*t[:6], tzinfo=timezone.utc) if t else NOW
-            if pub < since or not e.get("link"):
-                continue
-            rows.append({"url": e.link[:600], "source": site, "title": clean(e.get("title"))[:500],
-                         "body": clean(e.get("summary") or e.get("description"))[:4000], "published_at": pub.isoformat()})
-    for ch in src.get("telegram", []):
-        try:
-            page = requests.get(f"https://t.me/s/{ch}", headers=UA, timeout=20).text
-        except requests.RequestException:
-            continue
-        for post, body in re.findall(r'data-post="([^"]+)".*?<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>', page, re.S)[-30:]:
-            text = clean(body)
-            rows.append({"url": f"https://t.me/{post}", "source": f"t.me/{ch}", "title": text[:160], "body": text[:4000], "published_at": NOW.isoformat()})
-    for i in range(0, len(rows), 200):
-        sb_post("articles", rows[i:i + 200], upsert_on="url")
-    print("articles seen:", len(rows))
+            return job[0](*job[1])
+        except Exception as e:
+            print("source failed:", job[1][0], type(e).__name__)
+            return []
+    with ThreadPoolExecutor(5) as ex:
+        rows = [row for part in ex.map(run, jobs) for row in part]
+    seen, uniq = set(), []
+    for row in rows:
+        if row["url"] not in seen:
+            seen.add(row["url"])
+            uniq.append(row)
+    for i in range(0, len(uniq), 200):
+        sb_post("articles", uniq[i:i + 200], upsert_on="url")
+    print("articles seen:", len(uniq))
 
 
 # ---------- Matching + AI ----------
