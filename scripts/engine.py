@@ -80,10 +80,17 @@ def handle_updates(wait=0):
         setting("tg_offset", offset)  # save first: a crash on one update must not replay it forever
         cb = u.get("callback_query")
         if cb:
-            requests.post(f"{TG}/answerCallbackQuery", json={"callback_query_id": cb["id"]}, timeout=20)
             chat = cb.get("message", {}).get("chat", {}).get("id")
             act = re.fullmatch(r"(approve|reject):(\d+)", cb.get("data") or "")
             chg = re.fullmatch(r"chg_(ok|no):(\d+)", cb.get("data") or "")
+            yes = (act and act.group(1) == "approve") or (chg and chg.group(1) == "ok")
+            mine = admin and str(chat) == str(admin) and (act or chg)
+            # instant feedback: toast + replace the buttons with the decision, so a second tap is impossible
+            requests.post(f"{TG}/answerCallbackQuery", json={"callback_query_id": cb["id"], "text":
+                          ("Հաստատվեց, մշակվում է…" if yes else "Մերժվեց") if mine else ""}, timeout=20)
+            if mine and cb.get("message"):
+                requests.post(f"{TG}/editMessageReplyMarkup", json={"chat_id": chat, "message_id": cb["message"]["message_id"],
+                              "reply_markup": {"inline_keyboard": [[{"text": "✅ Հաստատված" if yes else "❌ Մերժված", "callback_data": "done"}]]}}, timeout=20)
             if act and admin and str(chat) == str(admin):
                 admin_command(chat, f"/{act.group(1)} {act.group(2)}")
             elif chg and admin and str(chat) == str(admin):
@@ -167,9 +174,10 @@ def decide_change(chat, cid, ok):
     elif c["idx"] and 1 <= c["idx"] <= len(s["names"]):
         s["names"][c["idx"] - 1] = c["name"]
     sb_patch("signups", f"id=eq.{s['id']}", {"names": s["names"]})
+    tg(chat, "Հաստատված է։ Ստուգում եմ վերջին 36 ժամվա մամուլը, մի քանի րոպե…")
     s["names"] = enrich_names(s)
     found = match_signup(s, hours=36)
-    tg(chat, f"Հաստատված է։ Վերջին 36 ժամում {found} նոր հիշատակում։")
+    tg(chat, f"Պատրաստ է. վերջին 36 ժամում {found} նոր հիշատակում։")
     tg(s["telegram_chat_id"], f"«{html.escape(c['name']['name'])}» անունը հաստատված է։")
     send_digest(s, hours=36)
 
@@ -507,6 +515,7 @@ def enrich_names(s):
         return names
     prompt = ("For each Armenian public figure or organization below, return the correctly spelled Armenian name "
               "(fix obvious typos) and how Armenian, Russian and English media spell it (surname alone too for people). "
+              "Give only real spellings or transliterations of the same name, never translations of its parts or guesses. "
               "Reply ONLY with a JSON list in the same order: "
               '[{"name": "...", "variants": ["...", "..."]}]\n\n'
               + "\n".join(f"- {n['name']} ({'organization' if n.get('type') == 'org' else 'person'}) {n.get('details') or ''}" for n in names))
