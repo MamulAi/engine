@@ -134,6 +134,8 @@ NAMES_HELP = ("Փոփոխելու համար.\n"
               "/remove 1՝ հեռացնել 1-ին անունը\n\n"
               "Նոր և ուղղված անունները ակտիվանում են MamulAI-ի ստուգումից հետո (սովորաբար նույն օրը)։")
 MAX_NAMES = 10
+PLAN_LIMIT = {"individual": 1, "team": 3, "org": 10}
+PLAN_NAME = {"individual": "Անհատական", "team": "Թիմ", "org": "Կազմակերպություն"}
 
 
 def show_names(chat, s):
@@ -143,13 +145,16 @@ def show_names(chat, s):
     if pend:
         lines.append("\nՍտուգման մեջ՝\n" + "\n".join(
             f"• {'նոր' if c['action'] == 'add' else f'{c["idx"]}-ի ուղղում'}՝ {html.escape(c['name']['name'])}" for c in pend))
-    tg(chat, "<b>Ձեր անունները</b>\n" + "\n".join(lines) + "\n\n" + NAMES_HELP)
+    lim = PLAN_LIMIT.get(s.get("plan"), MAX_NAMES)
+    tg(chat, f"<b>Ձեր անունները</b> ({len(s['names'])} / {lim}, «{PLAN_NAME.get(s.get('plan'), '')}» փաթեթ)\n" + "\n".join(lines) + "\n\n" + NAMES_HELP)
 
 
 def request_change(chat, s, action, name, idx=None):
     pend = sb_get("name_changes", f"signup_id=eq.{s['id']}&status=eq.pending&select=id")
-    if action == "add" and len(s["names"]) + len(pend) >= MAX_NAMES:
-        return tg(chat, f"Առավելագույնը {MAX_NAMES} անուն։ Ավելիի համար գրեք /contact։")
+    lim = PLAN_LIMIT.get(s.get("plan"), MAX_NAMES)
+    if action == "add" and len(s["names"]) + len(pend) >= lim:
+        return tg(chat, f"«{PLAN_NAME.get(s.get('plan'), '')}» փաթեթում առավելագույնը {lim} անուն։ "
+                  + ("Ավելիի համար ընտրեք ավելի մեծ փաթեթ՝ գրեք /contact։" if lim < MAX_NAMES else "Ավելիի համար գրեք /contact։"))
     sb_post("name_changes", [{"signup_id": s["id"], "action": action, "idx": idx, "name": name}])
     cid = sb_get("name_changes", f"signup_id=eq.{s['id']}&status=eq.pending&select=id&order=id.desc&limit=1")[0]["id"]
     what = "Նոր անուն" if action == "add" else f"Ուղղում ({html.escape(s['names'][idx - 1]['name'])} →)"
@@ -196,7 +201,7 @@ def activate_pending():
 
 
 def user_command(chat, text):
-    rows = sb_get("signups", f"telegram_chat_id=eq.{chat}&select=id,username,status,names,telegram_chat_id&order=id")
+    rows = sb_get("signups", f"telegram_chat_id=eq.{chat}&select=id,username,status,plan,names,telegram_chat_id&order=id")
     if text.startswith("/help") or not rows:
         return tg(chat, HELP if rows else "Ձեր Telegram-ը կապված չէ MamulAI հաշվի։ Գրանցվեք https://mamulai.github.io կայքում և հայտից հետո սեղմեք «Բացել @MamulAI_bot»։")
     s = rows[-1]
