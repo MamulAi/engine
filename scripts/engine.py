@@ -52,14 +52,16 @@ def setting(key, value=None):
 
 
 # ---------- Telegram ----------
-def tg(chat_id, text):
+def tg(chat_id, text, buttons=None):
     if not chat_id:
         return
-    for chunk in [text[i:i + 3900] for i in range(0, len(text), 3900)]:
+    chunks = [text[i:i + 3900] for i in range(0, len(text), 3900)]
+    for k, chunk in enumerate(chunks):
         for attempt in range(3):
             try:
                 r = requests.post(f"{TG}/sendMessage", timeout=30, json={
-                    "chat_id": chat_id, "text": chunk, "parse_mode": "HTML", "disable_web_page_preview": True})
+                    "chat_id": chat_id, "text": chunk, "parse_mode": "HTML", "disable_web_page_preview": True,
+                    **({"reply_markup": {"inline_keyboard": buttons}} if buttons and k == len(chunks) - 1 else {})})
                 if r.ok:
                     break
                 print("telegram error", r.status_code)
@@ -68,12 +70,22 @@ def tg(chat_id, text):
             time.sleep(2)
 
 
-def handle_updates():
+def handle_updates(wait=0):
     offset = int(setting("tg_offset") or 0)
-    r = requests.get(f"{TG}/getUpdates", params={"offset": offset + 1, "timeout": 0}, timeout=30).json()
+    r = requests.get(f"{TG}/getUpdates", params={"offset": offset + 1, "timeout": wait,
+                     "allowed_updates": json.dumps(["message", "callback_query"])}, timeout=wait + 20).json()
     admin = setting("admin_chat_id")
     for u in r.get("result", []):
         offset = max(offset, u["update_id"])
+        setting("tg_offset", offset)  # save first: a crash on one update must not replay it forever
+        cb = u.get("callback_query")
+        if cb:
+            requests.post(f"{TG}/answerCallbackQuery", json={"callback_query_id": cb["id"]}, timeout=20)
+            chat = cb.get("message", {}).get("chat", {}).get("id")
+            act = re.fullmatch(r"(approve|reject):(\d+)", cb.get("data") or "")
+            if act and admin and str(chat) == str(admin):
+                admin_command(chat, f"/{act.group(1)} {act.group(2)}")
+            continue
         m = u.get("message") or {}
         chat, text = m.get("chat", {}).get("id"), (m.get("text") or "").strip()
         if not chat or not text:
@@ -109,10 +121,20 @@ def admin_command(chat, text):
         sb_patch("signups", f"id=eq.{m.group(2)}", {"status": status})
         tg(chat, f"Հայտ #{m.group(2)} ({html.escape(rows[0]['username'])})՝ {'հաստատված' if status == 'approved' else 'մերժված'}։")
         if status == "approved":
-            tg(rows[0]["telegram_chat_id"], "Ձեր MamulAI մոնիթորինգն ակտիվացված է։ Առաջին ամփոփումը կստանաք վաղը ժամը 08:00-ին։")
+            s = sb_get("signups", f"id=eq.{m.group(2)}&select=id,names,telegram_chat_id")[0]
+            s["names"] = enrich_names(s)
+            found = match_signup(s, hours=36)
+            tg(chat, f"Վերջին 36 ժամում գտնվեց {found} հիշատակում։ Ամփոփումն ուղարկվեց բաժանորդին։" if s["telegram_chat_id"]
+               else f"Գտնվեց {found} հիշատակում։ Բաժանորդը դեռ չի միացրել Telegram-ը։")
+            tg(s["telegram_chat_id"], "Ձեր MamulAI մոնիթորինգն ակտիվացված է։ Ահա վերջին 36 ժամվա ամփոփումը, իսկ հաջորդները կգան ամեն առավոտ 08:00-ին։")
+            send_digest(s, hours=36)
     elif text.startswith("/pending"):
         rows = sb_get("signups", "status=eq.new&select=id,username,names&order=id")
-        tg(chat, "\n".join(f"#{r['id']} {html.escape(r['username'])}՝ " + ", ".join(html.escape(n['name']) for n in r["names"]) for r in rows) or "Սպասող հայտ չկա։")
+        if not rows:
+            return tg(chat, "Սպասող հայտ չկա։")
+        for r in rows:
+            tg(chat, f"#{r['id']} {html.escape(r['username'])}՝ " + ", ".join(html.escape(n['name']) for n in r["names"]),
+               [[{"text": "Հաստատել", "callback_data": f"approve:{r['id']}"}, {"text": "Մերժել", "callback_data": f"reject:{r['id']}"}]])
 
 
 def alert_new_signups():
@@ -122,7 +144,8 @@ def alert_new_signups():
     for s in sb_get("signups", "notified=eq.false&select=*&order=id"):
         names = "\n".join(f"• {html.escape(n['name'])} ({'կազմ.' if n.get('type') == 'org' else 'անձ'}) {html.escape(n.get('details') or '')}" for n in s["names"])
         org = f"\nԿազմակերպություն՝ {html.escape(s['org_name'] or '')}, ՀՎՀՀ {s['tin'] or ''}" if s["subscriber_type"] == "org" else ""
-        tg(admin, f"<b>Նոր հայտ #{s['id']}</b>\nՕգտանուն՝ {html.escape(s['username'])}\nEmail՝ {html.escape(s['email'])}\nՀեռախոս՝ {html.escape(s['phone'])}{org}\nՀետևել՝\n{names}\n\nՀաստատել՝ /approve {s['id']}\nՄերժել՝ /reject {s['id']}")
+        tg(admin, f"<b>Նոր հայտ #{s['id']}</b>\nՕգտանուն՝ {html.escape(s['username'])}\nEmail՝ {html.escape(s['email'])}\nՀեռախոս՝ {html.escape(s['phone'])}{org}\nՀետևել՝\n{names}",
+           [[{"text": "Հաստատել", "callback_data": f"approve:{s['id']}"}, {"text": "Մերժել", "callback_data": f"reject:{s['id']}"}]])
         sb_patch("signups", f"id=eq.{s['id']}", {"notified": True})
 
 
@@ -333,12 +356,41 @@ def collect_articles():
 
 # ---------- Matching + AI ----------
 def name_regex(n):
-    words = [w for w in re.findall(r"[\w\-]+", n["name"]) if len(w) >= 3]
-    if not words:
+    stems = set()
+    for form in [n["name"]] + list(n.get("variants") or []):
+        words = [w for w in re.findall(r"[\w\-]+", form) if len(w) >= 3]
+        if not words:
+            continue
+        key = words[-1] if n.get("type") != "org" else words[0]
+        stems.add(key[:-1] if n.get("type") == "org" and len(key) > 5 else key)
+    if not stems:
         return None
-    key = words[-1] if n.get("type") != "org" else words[0]
-    stem = key[:-1] if n.get("type") == "org" and len(key) > 5 else key
-    return re.compile(r"(?<![\w])" + re.escape(stem), re.I)
+    return re.compile(r"(?<![\w])(?:" + "|".join(re.escape(x) for x in sorted(stems, key=len, reverse=True)) + ")", re.I)
+
+
+def enrich_names(s):
+    """Fix obvious typos and add Latin/Russian spellings, once, when a sign-up is approved."""
+    names = s["names"]
+    if not AI_KEY or all(n.get("variants") for n in names):
+        return names
+    prompt = ("For each Armenian public figure or organization below, return the correctly spelled Armenian name "
+              "(fix obvious typos) and how Armenian, Russian and English media spell it (surname alone too for people). "
+              "Reply ONLY with a JSON list in the same order: "
+              '[{"name": "...", "variants": ["...", "..."]}]\n\n'
+              + "\n".join(f"- {n['name']} ({'organization' if n.get('type') == 'org' else 'person'}) {n.get('details') or ''}" for n in names))
+    try:
+        r = requests.post("https://api.anthropic.com/v1/messages", timeout=60, headers={
+            "x-api-key": AI_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+            json={"model": MODEL, "max_tokens": 800, "messages": [{"role": "user", "content": prompt}]})
+        r.raise_for_status()
+        txt = r.json()["content"][0]["text"]
+        out = json.loads(txt[txt.find("["): txt.rfind("]") + 1])
+        for n, o in zip(names, out):
+            n["variants"] = [v for v in [o.get("name")] + list(o.get("variants") or []) if v and v != n["name"]][:12]
+        sb_patch("signups", f"id=eq.{s['id']}", {"names": names})
+    except (requests.RequestException, ValueError, KeyError, TypeError) as e:
+        print("enrich failed", type(e).__name__)
+    return names
 
 
 def ai_check(name, article):
@@ -368,21 +420,29 @@ def ai_check(name, article):
     return None
 
 
-def match_mentions():
-    subs = sb_get("signups", "status=eq.approved&select=id,names")
-    if not subs:
-        return
-    since = (NOW - timedelta(hours=2)).isoformat()
-    arts = sb_get("articles", f"fetched_at=gte.{since}&select=id,title,body,url,source&limit=2000")
-    done = {(m["signup_id"], m["subject"], m["article_id"]) for m in sb_get("mentions", f"created_at=gte.{since}&select=signup_id,subject,article_id&limit=5000")}
+def recent_articles(hours):
+    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    out = []
+    for page in range(10):
+        part = sb_get("articles", f"fetched_at=gte.{since}&select=id,title,body,url,source&order=id&limit=1000&offset={page * 1000}")
+        out += part
+        if len(part) < 1000:
+            break
+    return out
+
+
+def match_signup(s, hours=26, arts=None):
+    arts = arts if arts is not None else recent_articles(hours)
+    since = (datetime.now(timezone.utc) - timedelta(hours=hours + 2)).isoformat()
+    done = {(m["subject"], m["article_id"]) for m in sb_get("mentions", f"signup_id=eq.{s['id']}&created_at=gte.{since}&select=subject,article_id&limit=10000")}
     new = 0
-    for s in subs:
+    if True:
         for n in s["names"]:
             rx = name_regex(n)
             if not rx:
                 continue
             for a in arts:
-                if (s["id"], n["name"], a["id"]) in done or not rx.search(a["title"] + " " + a["body"]):
+                if (n["name"], a["id"]) in done or not rx.search((a["title"] or "") + " " + (a["body"] or "")):
                     continue
                 res = ai_check(n, a)
                 row = {"signup_id": s["id"], "subject": n["name"], "article_id": a["id"],
@@ -391,7 +451,15 @@ def match_mentions():
                        "summary": (res.get("summary") or "")[:600] if res else None}
                 sb_post("mentions", [row], upsert_on="signup_id,subject,article_id")
                 new += 1
-    print("new mentions:", new)
+    return new
+
+
+def match_mentions():
+    subs = sb_get("signups", "status=eq.approved&select=id,names")
+    if not subs:
+        return
+    arts = recent_articles(26)
+    print("new mentions:", sum(match_signup(s, 26, arts) for s in subs))
     if AI_DOWN:
         admin = setting("admin_chat_id")
         if admin and setting("ai_down_alert") != NOW.strftime("%Y-%m-%d"):
@@ -401,8 +469,15 @@ def match_mentions():
 
 # ---------- Morning digest ----------
 def digest():
-    since = (NOW - timedelta(hours=24)).isoformat()
     for s in sb_get("signups", "status=eq.approved&telegram_chat_id=not.is.null&select=id,telegram_chat_id,names"):
+        send_digest(s, hours=26)
+
+
+def send_digest(s, hours=26):
+    if not s.get("telegram_chat_id"):
+        return
+    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    if True:
         ms = sb_get("mentions", f"signup_id=eq.{s['id']}&sent=eq.false&created_at=gte.{since}&or=(relevant.is.true,relevant.is.null)"
                                 "&select=id,subject,sentiment,summary,articles(title,url,source)&order=id")
         lines = [f"<b>MamulAI · Մամուլը ձեր մասին</b>\n{(NOW + timedelta(hours=4)).strftime('%d.%m.%Y')}"]
@@ -425,12 +500,20 @@ def digest():
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "collect"
     if mode == "collect":
-        for step in (handle_updates, alert_new_signups, collect_articles, match_mentions):
+        for step in (alert_new_signups, collect_articles, match_mentions):
             try:
                 step()
             except Exception as e:  # keep the other steps running
                 code = getattr(getattr(e, "response", None), "status_code", "")
                 print(step.__name__, "failed:", type(e).__name__, code)
     elif mode == "digest":
-        handle_updates()
         digest()
+    elif mode == "bot":  # long-polling worker: answers the bot within seconds, restarted by the schedule
+        end = time.time() + 5.7 * 3600
+        while time.time() < end:
+            try:
+                handle_updates(wait=50)
+                alert_new_signups()
+            except Exception as e:
+                print("bot loop:", type(e).__name__, getattr(getattr(e, "response", None), "status_code", ""))
+                time.sleep(10)
