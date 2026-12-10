@@ -100,15 +100,51 @@ def handle_updates(wait=0):
                 rows = sb_get("signups", f"link_code=eq.{code}&select=id,status")
                 if rows:
                     sb_patch("signups", f"id=eq.{rows[0]['id']}", {"telegram_chat_id": chat})
-                    note = "Մոնիթորինգն ակտիվ է։" if rows[0]["status"] == "approved" else "Հայտը ստուգվում է, ակտիվացնելուց հետո կտեղեկացնենք։"
-                    tg(chat, "Telegram-ը կապված է ձեր MamulAI հաշվին։ " + note)
+                    note = "Մոնիթորինգն ակտիվ է։" if rows[0]["status"] == "approved" else "Հայտը ստուգվում է. հաստատելուց անմիջապես հետո կստանաք վերջին 36 ժամվա ամփոփումը։"
+                    tg(chat, "Telegram-ը կապված է ձեր MamulAI հաշվին։ " + note + "\n\n" + HELP)
+                    tg(admin, f"Հայտ #{rows[0]['id']}՝ բաժանորդը միացրեց Telegram-ը։")
                 else:
                     tg(chat, "Կոդը չգտնվեց։ Գրանցվեք https://mamulai.github.io կայքում։")
             else:
                 tg(chat, "Բարի գալուստ MamulAI։ Գրանցվեք https://mamulai.github.io կայքում, և ամեն առավոտ կստանաք մամուլի ամփոփումը։")
-        elif admin and str(chat) == str(admin):
+        elif admin and str(chat) == str(admin) and not text.startswith(("/status", "/help")):
             admin_command(chat, text)
+        else:
+            user_command(chat, text)
     setting("tg_offset", offset)
+
+
+HELP = ("Հրամաններ.\n/status՝ ձեր մոնիթորինգը և այսօրվա հիշատակումները\n/today՝ ամփոփումը հիմա\n"
+        "/stop՝ դադարեցնել Telegram ծանուցումները\n/help՝ օգնություն\n\nԱմփոփումը գալիս է ամեն առավոտ 08:00-ին։ Հարցերի համար՝ https://mamulai.github.io")
+
+
+def user_command(chat, text):
+    rows = sb_get("signups", f"telegram_chat_id=eq.{chat}&select=id,status,names,telegram_chat_id&order=id")
+    if text.startswith("/help") or not rows:
+        return tg(chat, HELP if rows else "Ձեր Telegram-ը կապված չէ MamulAI հաշվի։ Գրանցվեք https://mamulai.github.io կայքում և հայտից հետո սեղմեք «Բացել @MamulAI_bot»։")
+    s = rows[-1]
+    if text.startswith("/stop"):
+        sb_patch("signups", f"id=eq.{s['id']}", {"telegram_chat_id": None})
+        return tg(chat, "Telegram ծանուցումները դադարեցված են։ Վերամիացնելու համար բացեք կայքում ստացած հղումը։")
+    if s["status"] != "approved":
+        return tg(chat, "Ձեր հայտը դեռ ստուգվում է։ Հաստատելուց անմիջապես հետո կստանաք առաջին ամփոփումը։")
+    if text.startswith("/today"):
+        return send_digest(s, hours=26, only_unsent=False)
+    since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+    ms = sb_get("mentions", f"signup_id=eq.{s['id']}&created_at=gte.{since}&or=(relevant.is.true,relevant.is.null)&select=subject")
+    tg(chat, "<b>Ձեր մոնիթորինգն ակտիվ է</b>\n" + "\n".join(
+        f"• {html.escape(n['name'])}՝ վերջին 24 ժամում {sum(1 for m in ms if m['subject'] == n['name'])} հիշատակում" for n in s["names"])
+        + "\n\nՄանրամասները՝ /today")
+
+
+def bot_setup():
+    cmds = [{"command": "status", "description": "Ձեր մոնիթորինգը"}, {"command": "today", "description": "Ամփոփումը հիմա"},
+            {"command": "stop", "description": "Դադարեցնել ծանուցումները"}, {"command": "help", "description": "Օգնություն"}]
+    requests.post(f"{TG}/setMyCommands", json={"commands": cmds}, timeout=20)
+    requests.post(f"{TG}/setMyDescription", timeout=20, json={"description":
+        "MamulAI-ն ամեն օր ստուգում է հայկական մամուլը և Telegram ալիքները, գտնում ձեր կամ ձեր կազմակերպության անունը "
+        "և ամեն առավոտ 08:00-ին ուղարկում ամփոփում։ Գրանցում՝ https://mamulai.github.io"})
+    requests.post(f"{TG}/setMyShortDescription", timeout=20, json={"short_description": "Մամուլի ամենօրյա մոնիթորինգ · mamulai.github.io"})
 
 
 def admin_command(chat, text):
@@ -473,12 +509,12 @@ def digest():
         send_digest(s, hours=26)
 
 
-def send_digest(s, hours=26):
+def send_digest(s, hours=26, only_unsent=True):
     if not s.get("telegram_chat_id"):
         return
     since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
     if True:
-        ms = sb_get("mentions", f"signup_id=eq.{s['id']}&sent=eq.false&created_at=gte.{since}&or=(relevant.is.true,relevant.is.null)"
+        ms = sb_get("mentions", f"signup_id=eq.{s['id']}{'&sent=eq.false' if only_unsent else ''}&created_at=gte.{since}&or=(relevant.is.true,relevant.is.null)"
                                 "&select=id,subject,sentiment,summary,articles(title,url,source)&order=id")
         lines = [f"<b>MamulAI · Մամուլը ձեր մասին</b>\n{(NOW + timedelta(hours=4)).strftime('%d.%m.%Y')}"]
         for n in s["names"]:
@@ -510,6 +546,10 @@ if __name__ == "__main__":
         digest()
     elif mode == "bot":  # long-polling worker: answers the bot within seconds, restarted by the schedule
         end = time.time() + 5.7 * 3600
+        try:
+            bot_setup()
+        except requests.RequestException:
+            pass
         while time.time() < end:
             try:
                 handle_updates(wait=50)
