@@ -83,8 +83,11 @@ def handle_updates(wait=0):
             requests.post(f"{TG}/answerCallbackQuery", json={"callback_query_id": cb["id"]}, timeout=20)
             chat = cb.get("message", {}).get("chat", {}).get("id")
             act = re.fullmatch(r"(approve|reject):(\d+)", cb.get("data") or "")
+            chg = re.fullmatch(r"chg_(ok|no):(\d+)", cb.get("data") or "")
             if act and admin and str(chat) == str(admin):
                 admin_command(chat, f"/{act.group(1)} {act.group(2)}")
+            elif chg and admin and str(chat) == str(admin):
+                decide_change(chat, int(chg.group(2)), chg.group(1) == "ok")
             continue
         m = u.get("message") or {}
         chat, text = m.get("chat", {}).get("id"), (m.get("text") or "").strip()
@@ -107,7 +110,7 @@ def handle_updates(wait=0):
                     tg(chat, "Կոդը չգտնվեց։ Գրանցվեք https://mamulai.github.io կայքում։")
             else:
                 tg(chat, "Բարի գալուստ MamulAI։ Գրանցվեք https://mamulai.github.io կայքում, և ամեն առավոտ կստանաք մամուլի ամփոփումը։")
-        elif admin and str(chat) == str(admin) and not text.startswith(("/status", "/help")):
+        elif admin and str(chat) == str(admin) and text.startswith(("/approve", "/reject", "/pending")):
             admin_command(chat, text)
         else:
             user_command(chat, text)
@@ -115,7 +118,60 @@ def handle_updates(wait=0):
 
 
 HELP = ("Հրամաններ.\n/status՝ ձեր մոնիթորինգը և այսօրվա հիշատակումները\n/today՝ ամփոփումը հիմա\n"
-        "/stop՝ դադարեցնել Telegram ծանուցումները\n/help՝ օգնություն\n\nԱմփոփումը գալիս է ամեն առավոտ 08:00-ին։ Հարցերի համար՝ https://mamulai.github.io")
+        "/names՝ ձեր անունները և դրանց փոփոխումը\n/contact՝ հաղորդագրություն MamulAI-ին\n"
+        "/stop՝ դադարեցնել Telegram ծանուցումները\n/help՝ օգնություն\n\nԱմփոփումը գալիս է ամեն առավոտ 08:00-ին։ Կայք՝ https://mamulai.github.io")
+NAMES_HELP = ("Փոփոխելու համար.\n"
+              "/add Անուն Ազգանուն, պաշտոն՝ ավելացնել անձ\n"
+              "/addorg Անվանում, ոլորտ՝ ավելացնել կազմակերպություն\n"
+              "/fix 1 Ճիշտ գրություն՝ ուղղել 1-ին անունը\n"
+              "/remove 1՝ հեռացնել 1-ին անունը\n\n"
+              "Նոր և ուղղված անունները ակտիվանում են MamulAI-ի ստուգումից հետո (սովորաբար նույն օրը)։")
+MAX_NAMES = 10
+
+
+def show_names(chat, s):
+    lines = [f"{i}. {html.escape(n['name'])} ({'կազմակերպություն' if n.get('type') == 'org' else 'անձ'})"
+             + (f", {html.escape(n['details'])}" if n.get("details") else "") for i, n in enumerate(s["names"], 1)]
+    pend = sb_get("name_changes", f"signup_id=eq.{s['id']}&status=eq.pending&select=action,name,idx")
+    if pend:
+        lines.append("\nՍտուգման մեջ՝\n" + "\n".join(
+            f"• {'նոր' if c['action'] == 'add' else f'{c["idx"]}-ի ուղղում'}՝ {html.escape(c['name']['name'])}" for c in pend))
+    tg(chat, "<b>Ձեր անունները</b>\n" + "\n".join(lines) + "\n\n" + NAMES_HELP)
+
+
+def request_change(chat, s, action, name, idx=None):
+    pend = sb_get("name_changes", f"signup_id=eq.{s['id']}&status=eq.pending&select=id")
+    if action == "add" and len(s["names"]) + len(pend) >= MAX_NAMES:
+        return tg(chat, f"Առավելագույնը {MAX_NAMES} անուն։ Ավելիի համար գրեք /contact։")
+    sb_post("name_changes", [{"signup_id": s["id"], "action": action, "idx": idx, "name": name}])
+    cid = sb_get("name_changes", f"signup_id=eq.{s['id']}&status=eq.pending&select=id&order=id.desc&limit=1")[0]["id"]
+    what = "Նոր անուն" if action == "add" else f"Ուղղում ({html.escape(s['names'][idx - 1]['name'])} →)"
+    tg(setting("admin_chat_id"), f"<b>{what}</b> #{s['id']} {html.escape(s.get('username') or '')}\n"
+       f"{html.escape(name['name'])} ({'կազմ.' if name['type'] == 'org' else 'անձ'}) {html.escape(name.get('details') or '')}",
+       [[{"text": "Հաստատել", "callback_data": f"chg_ok:{cid}"}, {"text": "Մերժել", "callback_data": f"chg_no:{cid}"}]])
+    tg(chat, "Ուղարկված է ստուգման։ Հաստատելուց հետո կտեղեկացնենք, և հիշատակումները կսկսեն գալ։")
+
+
+def decide_change(chat, cid, ok):
+    rows = sb_get("name_changes", f"id=eq.{cid}&status=eq.pending&select=*")
+    if not rows:
+        return tg(chat, "Այս փոփոխությունն արդեն որոշված է։")
+    c = rows[0]
+    sb_patch("name_changes", f"id=eq.{cid}", {"status": "approved" if ok else "rejected"})
+    s = sb_get("signups", f"id=eq.{c['signup_id']}&select=id,username,names,telegram_chat_id")[0]
+    if not ok:
+        tg(chat, "Մերժված է։")
+        return tg(s["telegram_chat_id"], f"«{html.escape(c['name']['name'])}» անունը չի հաստատվել։ Հետևել կարելի է միայն հանրային անձանց և կազմակերպությունների։")
+    if c["action"] == "add":
+        s["names"].append(c["name"])
+    elif c["idx"] and 1 <= c["idx"] <= len(s["names"]):
+        s["names"][c["idx"] - 1] = c["name"]
+    sb_patch("signups", f"id=eq.{s['id']}", {"names": s["names"]})
+    s["names"] = enrich_names(s)
+    found = match_signup(s, hours=36)
+    tg(chat, f"Հաստատված է։ Վերջին 36 ժամում {found} նոր հիշատակում։")
+    tg(s["telegram_chat_id"], f"«{html.escape(c['name']['name'])}» անունը հաստատված է։")
+    send_digest(s, hours=36)
 
 
 def activate_pending():
@@ -132,10 +188,42 @@ def activate_pending():
 
 
 def user_command(chat, text):
-    rows = sb_get("signups", f"telegram_chat_id=eq.{chat}&select=id,status,names,telegram_chat_id&order=id")
+    rows = sb_get("signups", f"telegram_chat_id=eq.{chat}&select=id,username,status,names,telegram_chat_id&order=id")
     if text.startswith("/help") or not rows:
         return tg(chat, HELP if rows else "Ձեր Telegram-ը կապված չէ MamulAI հաշվի։ Գրանցվեք https://mamulai.github.io կայքում և հայտից հետո սեղմեք «Բացել @MamulAI_bot»։")
     s = rows[-1]
+    s.setdefault("username", "")
+    if text.startswith("/contact"):
+        body = text[8:].strip()
+        if not body:
+            return tg(chat, "Գրեք հաղորդագրությունը հրամանից հետո, օրինակ՝ /contact Ուզում եմ փոխել email-ը")
+        tg(setting("admin_chat_id"), f"<b>Հաղորդագրություն #{s['id']}-ից</b>\n{html.escape(body)}")
+        return tg(chat, "Ուղարկված է։ Կպատասխանենք շուտով։")
+    if text.startswith("/names"):
+        return show_names(chat, s)
+    m = re.match(r"/(add|addorg)\s+([^,]{3,120})(?:,\s*(.{0,160}))?$", text, re.S)
+    if m:
+        return request_change(chat, s, "add", {"name": m.group(2).strip(), "type": "org" if m.group(1) == "addorg" else "person",
+                                                "details": (m.group(3) or "").strip()})
+    m = re.match(r"/fix\s+(\d+)\s+(.{3,120})$", text, re.S)
+    if m:
+        i = int(m.group(1))
+        if not 1 <= i <= len(s["names"]):
+            return tg(chat, "Այդ համարով անուն չկա։ Տեսեք /names")
+        old = s["names"][i - 1]
+        return request_change(chat, s, "fix", {"name": m.group(2).strip(), "type": old.get("type", "person"), "details": old.get("details", "")}, i)
+    m = re.match(r"/remove\s+(\d+)$", text)
+    if m:
+        i = int(m.group(1))
+        if not 1 <= i <= len(s["names"]):
+            return tg(chat, "Այդ համարով անուն չկա։ Տեսեք /names")
+        if len(s["names"]) == 1:
+            return tg(chat, "Պետք է մնա առնվազն մեկ անուն։ Նախ ավելացրեք նորը (/add), հետո հեռացրեք այս մեկը։")
+        gone = s["names"].pop(i - 1)
+        sb_patch("signups", f"id=eq.{s['id']}", {"names": s["names"]})
+        return tg(chat, f"«{html.escape(gone['name'])}» հեռացված է։")
+    if text.startswith(("/add", "/fix", "/remove")):
+        return tg(chat, NAMES_HELP)
     if text.startswith("/stop"):
         sb_patch("signups", f"id=eq.{s['id']}", {"telegram_chat_id": None})
         return tg(chat, "Telegram ծանուցումները դադարեցված են։ Վերամիացնելու համար բացեք կայքում ստացած հղումը։")
@@ -152,6 +240,7 @@ def user_command(chat, text):
 
 def bot_setup():
     cmds = [{"command": "status", "description": "Ձեր մոնիթորինգը"}, {"command": "today", "description": "Ամփոփումը հիմա"},
+            {"command": "names", "description": "Անունները և դրանց փոփոխումը"}, {"command": "contact", "description": "Գրել MamulAI-ին"},
             {"command": "stop", "description": "Դադարեցնել ծանուցումները"}, {"command": "help", "description": "Օգնություն"}]
     requests.post(f"{TG}/setMyCommands", json={"commands": cmds}, timeout=20)
     requests.post(f"{TG}/setMyDescription", timeout=20, json={"description":
