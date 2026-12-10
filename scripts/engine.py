@@ -118,6 +118,19 @@ HELP = ("Հրամաններ.\n/status՝ ձեր մոնիթորինգը և այս�
         "/stop՝ դադարեցնել Telegram ծանուցումները\n/help՝ օգնություն\n\nԱմփոփումը գալիս է ամեն առավոտ 08:00-ին։ Հարցերի համար՝ https://mamulai.github.io")
 
 
+def activate_pending():
+    """Approved (in the bot or on the admin page) but not yet started: fix names, look back 36h, send the first summary."""
+    admin = setting("admin_chat_id")
+    for s in sb_get("signups", "status=eq.approved&activated_at=is.null&select=id,username,names,telegram_chat_id"):
+        sb_patch("signups", f"id=eq.{s['id']}", {"activated_at": datetime.now(timezone.utc).isoformat()})
+        s["names"] = enrich_names(s)
+        found = match_signup(s, hours=36)
+        tg(admin, f"#{s['id']} ({html.escape(s['username'])}) ակտիվացված է. վերջին 36 ժամում {found} հիշատակում։"
+           + ("" if s["telegram_chat_id"] else " Բաժանորդը դեռ չի միացրել Telegram-ը։"))
+        tg(s["telegram_chat_id"], "Ձեր MamulAI մոնիթորինգն ակտիվացված է։ Ահա վերջին 36 ժամվա ամփոփումը, իսկ հաջորդները կգան ամեն առավոտ 08:00-ին։")
+        send_digest(s, hours=36)
+
+
 def user_command(chat, text):
     rows = sb_get("signups", f"telegram_chat_id=eq.{chat}&select=id,status,names,telegram_chat_id&order=id")
     if text.startswith("/help") or not rows:
@@ -157,13 +170,7 @@ def admin_command(chat, text):
         sb_patch("signups", f"id=eq.{m.group(2)}", {"status": status})
         tg(chat, f"Հայտ #{m.group(2)} ({html.escape(rows[0]['username'])})՝ {'հաստատված' if status == 'approved' else 'մերժված'}։")
         if status == "approved":
-            s = sb_get("signups", f"id=eq.{m.group(2)}&select=id,names,telegram_chat_id")[0]
-            s["names"] = enrich_names(s)
-            found = match_signup(s, hours=36)
-            tg(chat, f"Վերջին 36 ժամում գտնվեց {found} հիշատակում։ Ամփոփումն ուղարկվեց բաժանորդին։" if s["telegram_chat_id"]
-               else f"Գտնվեց {found} հիշատակում։ Բաժանորդը դեռ չի միացրել Telegram-ը։")
-            tg(s["telegram_chat_id"], "Ձեր MamulAI մոնիթորինգն ակտիվացված է։ Ահա վերջին 36 ժամվա ամփոփումը, իսկ հաջորդները կգան ամեն առավոտ 08:00-ին։")
-            send_digest(s, hours=36)
+            activate_pending()
     elif text.startswith("/pending"):
         rows = sb_get("signups", "status=eq.new&select=id,username,names&order=id")
         if not rows:
@@ -554,6 +561,7 @@ if __name__ == "__main__":
             try:
                 handle_updates(wait=50)
                 alert_new_signups()
+                activate_pending()
             except Exception as e:
                 print("bot loop:", type(e).__name__, getattr(getattr(e, "response", None), "status_code", ""))
                 time.sleep(10)
