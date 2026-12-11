@@ -219,7 +219,7 @@ def ensure_auth_users():
 def activate_pending():
     """Approved (in the bot or on the admin page) but not yet started: fix names, look back 36h, send the first summary."""
     admin = setting("admin_chat_id")
-    for s in sb_get("signups", "status=eq.approved&activated_at=is.null&select=id,username,names,telegram_chat_id"):
+    for s in sb_get("signups", "status=eq.approved&activated_at=is.null&select=id,username,names,telegram_chat_id,email,notify"):
         sb_patch("signups", f"id=eq.{s['id']}", {"activated_at": datetime.now(timezone.utc).isoformat()})
         s["names"] = enrich_names(s)
         found = match_signup(s, hours=36)
@@ -228,7 +228,7 @@ def activate_pending():
         tg(s["telegram_chat_id"], "Ձեր MamulAI մոնիթորինգն ակտիվացված է։ Ահա վերջին 36 ժամվա ամփոփումը։\n"
            "Այսուհետ նոր նյութերը կուղարկենք հայտնաբերելուն պես (օրական մի քանի անգամ), իսկ ամբողջ օրվա ամփոփումը՝ ամեն առավոտ 08:00-ին։\n"
            "Բոլոր նյութերը՝ https://mamulai.github.io/cabinet.html")
-        send_digest(s, hours=36)
+        send_digest(s, hours=36, email=True)
 
 
 def user_command(chat, text):
@@ -765,42 +765,114 @@ def instant_alerts():
             sb_patch("mentions", "id=in.(" + ",".join(str(m["id"]) for m in done) + ")", {"alerted": True})
 
 
+# ---------- Email (Brevo) ----------
+MAIL_FROM = os.environ.get("MAIL_FROM", "santayour818@gmail.com")
+SITE = "https://mamulai.github.io"
+
+
+def send_email(to, subject, html_body, text_body):
+    key = os.environ.get("BREVO_API_KEY")
+    if not key or not to:
+        return False
+    try:
+        r = requests.post("https://api.brevo.com/v3/smtp/email", timeout=30,
+                          headers={"api-key": key, "Content-Type": "application/json", "accept": "application/json"},
+                          json={"sender": {"name": "MamulAI", "email": MAIL_FROM}, "to": [{"email": to}],
+                                "subject": subject, "htmlContent": html_body, "textContent": text_body,
+                                "headers": {"List-Unsubscribe": f"<{SITE}/cabinet.html>"}})
+        if not r.ok:
+            print("email error", r.status_code)
+        return r.ok
+    except requests.RequestException as e:
+        print("email retry", type(e).__name__)
+        return False
+
+
+TONE_COLOR = {"pos": "#11804a", "neg": "#e0372b", "neu": "#2153e0"}
+
+
+def email_digest(s, sections, date):
+    """sections: [(name, counts_line, [(tone, title, url, more, summary), ...], extra)]"""
+    blocks, text = [], [f"MamulAI · Մամուլը ձեր մասին · {date}", ""]
+    for name, counts, items, extra in sections:
+        rows = "".join(
+            f'<tr><td style="padding:10px 0;border-top:1px solid #e4e2db">'
+            f'<span style="font-size:12px;font-weight:700;color:{TONE_COLOR.get(t, "#5f5f5f")}">{html.escape(SENT.get(t, "Չստուգված"))}</span>'
+            f'<div style="font-size:16px;font-weight:600;margin:3px 0"><a href="{html.escape(u)}" style="color:#111;text-decoration:none">{html.escape(ti)}</a>'
+            + (f' <span style="font-size:12px;color:#5f5f5f;font-weight:400">+{more} աղբյուր</span>' if more else "") + "</div>"
+            + (f'<div style="font-size:14px;color:#333">{html.escape(sm)}</div>' if sm else "") + "</td></tr>"
+            for t, ti, u, more, sm in items)
+        blocks.append(f'<h2 style="font:800 20px Georgia,serif;margin:26px 0 4px">{html.escape(name)}</h2>'
+                      f'<div style="font-size:13px;color:#5f5f5f;margin-bottom:6px">{html.escape(counts)}</div>'
+                      + (f'<table width="100%" cellspacing="0" cellpadding="0">{rows}</table>' if rows else
+                         '<div style="font-size:14px;color:#5f5f5f">Նոր հիշատակում չկա։</div>')
+                      + (f'<div style="font-size:13px;color:#5f5f5f;margin-top:6px">{html.escape(extra)}</div>' if extra else ""))
+        text += [f"{name} — {counts}"] + [f"• [{SENT.get(t, '—')}] {ti} {u}" + (f"\n  {sm}" if sm else "") for t, ti, u, more, sm in items] + [""]
+    body = (f'<div style="background:#f6f5f1;padding:24px 12px;font-family:Arial,sans-serif;color:#111">'
+            f'<div style="max-width:620px;margin:0 auto;background:#fff;border:1px solid #e4e2db;border-radius:14px;padding:24px">'
+            f'<div style="font:800 22px Georgia,serif"><span style="background:#ffdf2e;padding:1px 7px">Մամուլ</span> AI</div>'
+            f'<div style="font-size:13px;color:#5f5f5f;margin-top:6px">Մամուլը ձեր մասին · {date}</div>{"".join(blocks)}'
+            f'<p style="margin-top:26px"><a href="{SITE}/cabinet.html" style="background:#ffdf2e;color:#111;border:1px solid #111;'
+            f'border-radius:999px;padding:10px 18px;text-decoration:none;font-weight:700">Բոլոր նյութերը կաբինետում</a></p>'
+            f'<p style="font-size:12px;color:#888;margin-top:20px">Այս նամակը ստանում եք, որովհետև բաժանորդագրված եք MamulAI-ին։ '
+            f'Email-ով ամփոփումներն անջատելու համար բացեք <a href="{SITE}/cabinet.html" style="color:#888">կաբինետի</a> կարգավորումները։</p></div></div>')
+    text.append(f"Բոլոր նյութերը՝ {SITE}/cabinet.html")
+    return body, "\n".join(text)
+
+
 # ---------- Morning digest ----------
-def digest():
-    for s in sb_get("signups", "status=eq.approved&telegram_chat_id=not.is.null&select=id,telegram_chat_id,names"):
-        send_digest(s, hours=26)
+def digest(force=False):
+    """08:00 Yerevan, once a day (the bot worker and the cron fallback share the 'digest_sent' flag)."""
+    today = (datetime.now(timezone.utc) + timedelta(hours=4)).strftime("%Y-%m-%d")
+    if not force and setting("digest_sent") == today:
+        return
+    setting("digest_sent", today)
+    for s in sb_get("signups", "status=eq.approved&select=id,telegram_chat_id,email,names,notify"):
+        try:
+            send_digest(s, hours=26, email=True)
+        except Exception as e:
+            print("digest failed", s["id"], type(e).__name__)
 
 
-def send_digest(s, hours=26, only_unsent=True):
-    if not s.get("telegram_chat_id"):
+def send_digest(s, hours=26, only_unsent=True, email=False, telegram=True, mark=True):
+    want_mail = email and s.get("email") and (s.get("notify") or {}).get("email") is not False
+    if not s.get("telegram_chat_id") and not want_mail:
         return
     since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
-    if True:
-        ms = sb_get("mentions", f"signup_id=eq.{s['id']}{'&sent=eq.false' if only_unsent else ''}&created_at=gte.{since}&or=(relevant.is.true,relevant.is.null)"
-                                "&select=id,subject,sentiment,summary,role,articles(title,url,source)&order=id")
-        lines = [f"<b>MamulAI · Մամուլը ձեր մասին</b>\n{(NOW + timedelta(hours=4)).strftime('%d.%m.%Y')}"]
-        for n in s["names"]:
-            mine = [m for m in ms if m["subject"] == n["name"]]
-            lines.append(f"\n<b>{html.escape(n['name'])}</b>՝ {len(mine)} հիշատակում")
-            if mine:
-                c = {k: sum(1 for m in mine if m["sentiment"] == k) for k in SENT}
-                lines.append(" · ".join(f"{SENT[k]} {c[k]}" for k in SENT if c[k]))
-            groups = stories(mine)
-            # main-subject and critical stories first, then the widest-spread
-            groups.sort(key=lambda g: (-any(m["role"] == "main" for m in g), -any(m["sentiment"] == "neg" for m in g), -len(g)))
-            for g in groups[:12]:
-                m = g[0]
-                a = m.get("articles") or {}
-                tag = SENT.get(m["sentiment"], "Չստուգված")
-                more = sorted({src_name((x.get("articles") or {}).get("source")) for x in g[1:]} - {src_name(a.get("source"))})
-                lines.append(f"• [{tag}] <a href=\"{html.escape(a.get('url', ''))}\">{html.escape((a.get('title') or '')[:140])}</a>"
-                             + (f" <i>+{len(more)} աղբյուր</i>" if more else "")
-                             + (f"\n  {html.escape(m['summary'])}" if m.get("summary") else ""))
-            if len(groups) > 12:
-                lines.append(f"…և ևս {len(groups) - 12} նյութ")
+    ms = sb_get("mentions", f"signup_id=eq.{s['id']}{'&sent=eq.false' if only_unsent else ''}&created_at=gte.{since}&or=(relevant.is.true,relevant.is.null)"
+                            "&select=id,subject,sentiment,summary,role,articles(title,url,source)&order=id")
+    date = (datetime.now(timezone.utc) + timedelta(hours=4)).strftime("%d.%m.%Y")
+    lines = [f"<b>MamulAI · Մամուլը ձեր մասին</b>\n{date}"]
+    sections = []
+    for n in s["names"]:
+        mine = [m for m in ms if m["subject"] == n["name"]]
+        groups = stories(mine)
+        # main-subject and critical stories first, then the widest-spread
+        groups.sort(key=lambda g: (-any(m["role"] == "main" for m in g), -any(m["sentiment"] == "neg" for m in g), -len(g)))
+        c = {k: sum(1 for g in groups if g[0]["sentiment"] == k) for k in SENT}
+        counts = f"{len(groups)} նյութ" + ("՝ " + " · ".join(f"{SENT[k]} {c[k]}" for k in SENT if c[k]) if groups else "")
+        lines.append(f"\n<b>{html.escape(n['name'])}</b>՝ {counts}")
+        items = []
+        for g in groups[:12]:
+            m = g[0]
+            a = m.get("articles") or {}
+            more = len({src_name((x.get("articles") or {}).get("source")) for x in g[1:]} - {src_name(a.get("source"))})
+            items.append((m["sentiment"], (a.get("title") or "")[:160], a.get("url", ""), more, m.get("summary") or ""))
+            lines.append(f"• [{SENT.get(m['sentiment'], 'Չստուգված')}] <a href=\"{html.escape(a.get('url', ''))}\">{html.escape((a.get('title') or '')[:140])}</a>"
+                         + (f" <i>+{more} աղբյուր</i>" if more else "")
+                         + (f"\n  {html.escape(m['summary'])}" if m.get("summary") else ""))
+        extra = f"…և ևս {len(groups) - 12} նյութ" if len(groups) > 12 else ""
+        if extra:
+            lines.append(extra)
+        sections.append((n["name"], counts, items, extra))
+    if telegram and s.get("telegram_chat_id"):
         tg(s["telegram_chat_id"], "\n".join(lines))
-        if ms:
-            sb_patch("mentions", "id=in.(" + ",".join(str(m["id"]) for m in ms) + ")", {"sent": True, "alerted": True})
+    if want_mail:
+        total = sum(len(sec[2]) for sec in sections)
+        body, text = email_digest(s, sections, date)
+        send_email(s["email"], f"MamulAI · {date} · " + (f"{total} նյութ ձեր մասին" if total else "նոր հիշատակում չկա"), body, text)
+    if ms and mark:
+        sb_patch("mentions", "id=in.(" + ",".join(str(m["id"]) for m in ms) + ")", {"sent": True, "alerted": True})
 
 
 # ---------- Weekly report and scheduled checks ----------
@@ -862,6 +934,8 @@ def silent_sources():
 def scheduled():
     """Jobs the bot worker runs at fixed Yerevan times; settings remember what already ran."""
     yt = datetime.now(timezone.utc) + timedelta(hours=4)
+    if yt.hour >= 8 and setting("digest_sent") != yt.strftime("%Y-%m-%d"):
+        digest()
     week = yt.strftime("%G-W%V")
     if yt.weekday() == 0 and yt.hour >= 9 and setting("weekly_sent") != week:
         setting("weekly_sent", week)
@@ -885,6 +959,10 @@ if __name__ == "__main__":
         digest()
     elif mode == "weekly":
         weekly()
+    elif mode == "mailtest":  # email only, last 24h, nothing marked as sent
+        for s in sb_get("signups", "id=eq.2&select=id,telegram_chat_id,email,names,notify"):
+            send_digest(s, hours=24, only_unsent=False, email=True, telegram=False, mark=False)
+            print("mailtest sent to signup", s["id"])
     elif mode == "bot":  # long-polling worker: answers the bot within seconds, restarted by the schedule
         end = time.time() + 5.7 * 3600
         try:
