@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "collect or digest"
+        description: "collect, digest, weekly or mailtest"
         default: "collect"
 concurrency:
   group: engine
@@ -27,6 +27,7 @@ jobs:
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
           AI_MODEL: ${{ vars.AI_MODEL }}
         run: |
           MODE="${{ github.event.inputs.mode }}"
