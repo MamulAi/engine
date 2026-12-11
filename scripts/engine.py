@@ -771,7 +771,7 @@ SITE = "https://mamulai.github.io"
 
 
 def send_email(to, subject, html_body, text_body):
-    key = os.environ.get("BREVO_API_KEY")
+    key = (os.environ.get("BREVO_API_KEY") or "").strip()  # a pasted secret often carries a trailing newline
     if not key or not to:
         return False
     try:
@@ -783,8 +783,8 @@ def send_email(to, subject, html_body, text_body):
         if not r.ok:
             print("email error", r.status_code)
         return r.ok
-    except requests.RequestException as e:
-        print("email retry", type(e).__name__)
+    except (requests.RequestException, ValueError) as e:
+        print("email failed", type(e).__name__)
         return False
 
 
