@@ -125,7 +125,7 @@ def handle_updates(wait=0):
 
 
 HELP = ("Հրամաններ.\n/status՝ ձեր մոնիթորինգը և այսօրվա հիշատակումները\n/today՝ ամփոփումը հիմա\n"
-        "/names՝ ձեր անունները և դրանց փոփոխումը\n/alerts՝ շտապ ծանուցումներ\n/contact՝ հաղորդագրություն MamulAI-ին\n"
+        "/names՝ ձեր անունները և դրանց փոփոխումը\n/alerts՝ նոր հիշատակումների ծանուցումներ\n/contact՝ հաղորդագրություն MamulAI-ին\n"
         "/stop՝ դադարեցնել Telegram ծանուցումները\n/help՝ օգնություն\n\nԱմփոփումը գալիս է ամեն առավոտ 08:00-ին։ Կայք՝ https://mamulai.github.io")
 NAMES_HELP = ("Փոփոխելու համար.\n"
               "/add Անուն Ազգանուն, պաշտոն՝ ավելացնել անձ\n"
@@ -225,7 +225,9 @@ def activate_pending():
         found = match_signup(s, hours=36)
         tg(admin, f"#{s['id']} ({html.escape(s['username'])}) ակտիվացված է. վերջին 36 ժամում {found} հիշատակում։"
            + ("" if s["telegram_chat_id"] else " Բաժանորդը դեռ չի միացրել Telegram-ը։"))
-        tg(s["telegram_chat_id"], "Ձեր MamulAI մոնիթորինգն ակտիվացված է։ Ահա վերջին 36 ժամվա ամփոփումը, իսկ հաջորդները կգան ամեն առավոտ 08:00-ին։")
+        tg(s["telegram_chat_id"], "Ձեր MamulAI մոնիթորինգն ակտիվացված է։ Ահա վերջին 36 ժամվա ամփոփումը։\n"
+           "Այսուհետ նոր նյութերը կուղարկենք հայտնաբերելուն պես (օրական մի քանի անգամ), իսկ ամբողջ օրվա ամփոփումը՝ ամեն առավոտ 08:00-ին։\n"
+           "Բոլոր նյութերը՝ https://mamulai.github.io/cabinet.html")
         send_digest(s, hours=36)
 
 
@@ -270,11 +272,12 @@ def user_command(chat, text):
         on = not re.search(r"\b(off|անջատ)", text, re.I)
         if text.strip() == "/alerts":
             cur = (s.get("notify") or {}).get("instant") is not False
-            return tg(chat, f"Շտապ ծանուցումները {'միացված' if cur else 'անջատված'} են։\n"
-                      "Գալիս են անմիջապես, երբ դուք քննադատական նյութի հիմնական թեման եք, կամ նյութը տարածվում է 5+ աղբյուրում "
-                      "(բացի 23:00–08:00)։\n/alerts on՝ միացնել, /alerts off՝ անջատել")
+            return tg(chat, f"Նոր հիշատակումների ծանուցումները {'միացված' if cur else 'անջատված'} են։\n"
+                      "Նոր նյութը գալիս է հայտնաբերվելուց անմիջապես հետո (օրական մի քանի անգամ, բացի 23:00–08:00)։ "
+                      "Քննադատական նյութերը, որտեղ դուք հիմնական թեման եք, և 5+ աղբյուրում տարածվողները նշվում են որպես շտապ։ "
+                      "Առավոտյան 08:00-ի ամփոփումը գալիս է ամեն դեպքում։\n/alerts on՝ միացնել, /alerts off՝ անջատել")
         sb_patch("signups", f"id=eq.{s['id']}", {"notify": {**(s.get("notify") or {}), "instant": on}})
-        return tg(chat, "Շտապ ծանուցումները միացված են։" if on else "Շտապ ծանուցումները անջատված են։ Առավոտյան ամփոփումը կշարունակի գալ։")
+        return tg(chat, "Նոր հիշատակումների ծանուցումները միացված են։" if on else "Ծանուցումները անջատված են։ Կստանաք միայն առավոտյան 08:00-ի ամփոփումը։")
     if text.startswith("/stop"):
         sb_patch("signups", f"id=eq.{s['id']}", {"telegram_chat_id": None})
         return tg(chat, "Telegram ծանուցումները դադարեցված են։ Վերամիացնելու համար բացեք կայքում ստացած հղումը։")
@@ -291,7 +294,7 @@ def user_command(chat, text):
 
 def bot_setup():
     cmds = [{"command": "status", "description": "Ձեր մոնիթորինգը"}, {"command": "today", "description": "Ամփոփումը հիմա"},
-            {"command": "names", "description": "Անունները և դրանց փոփոխումը"}, {"command": "alerts", "description": "Շտապ ծանուցումներ"}, {"command": "contact", "description": "Գրել MamulAI-ին"},
+            {"command": "names", "description": "Անունները և դրանց փոփոխումը"}, {"command": "alerts", "description": "Նոր հիշատակումների ծանուցումներ"}, {"command": "contact", "description": "Գրել MamulAI-ին"},
             {"command": "stop", "description": "Դադարեցնել ծանուցումները"}, {"command": "help", "description": "Օգնություն"}]
     requests.post(f"{TG}/setMyCommands", json={"commands": cmds}, timeout=20)
     requests.post(f"{TG}/setMyDescription", timeout=20, json={"description":
@@ -706,7 +709,9 @@ def quiet_now():
 
 
 def instant_alerts():
-    """Telegram at once when a name is the main subject of a critical article, or a story spreads to 5+ sources."""
+    """After each collection run: tell subscribers about new stories right away, not only at 08:00.
+    One message per subscriber per run; critical stories where they are the main subject, and stories
+    spreading to 5+ sources, are marked urgent. Silent 23:00-08:00 (the morning digest covers the night)."""
     if quiet_now():
         return
     since = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
@@ -715,26 +720,49 @@ def instant_alerts():
     if not ms:
         return
     subs = {s["id"]: s for s in sb_get("signups", "status=eq.approved&telegram_chat_id=not.is.null&select=id,telegram_chat_id,notify")}
-    for (sid, subject) in {(m["signup_id"], m["subject"]) for m in ms}:
+    srcs = lambda g: {(m.get("articles") or {}).get("source") for m in g}
+    for sid in {m["signup_id"] for m in ms}:
         s = subs.get(sid)
-        if not s or (s.get("notify") or {}).get("instant") is False:
+        mine = [m for m in ms if m["signup_id"] == sid]
+        if not s:
             continue
-        for g in stories([m for m in ms if m["signup_id"] == sid and m["subject"] == subject]):
-            if all(m["alerted"] for m in g):
-                continue
-            hot = any(m["sentiment"] == "neg" and m["role"] == "main" for m in g)
-            if not hot and len({(m.get("articles") or {}).get("source") for m in g}) < 5:
-                continue
+        if (s.get("notify") or {}).get("instant") is False:  # turned off: only the morning digest
+            off = [str(m["id"]) for m in mine if not m["alerted"]]
+            if off:
+                sb_patch("mentions", "id=in.(" + ",".join(off) + ")", {"alerted": True})
+            continue
+        urgent, fresh, done = [], [], []
+        for subject in {m["subject"] for m in mine}:
+            for g in stories([m for m in mine if m["subject"] == subject]):
+                old = [m for m in g if m["alerted"]]
+                new = [m for m in g if not m["alerted"]]
+                if not new:
+                    continue
+                done += new
+                hot = any(m["sentiment"] == "neg" and m["role"] == "main" for m in new) and \
+                    not any(m["sentiment"] == "neg" and m["role"] == "main" for m in old)
+                spread = len(srcs(g)) >= 5 and len(srcs(old)) < 5
+                if hot or spread:
+                    urgent.append((subject, g, "Քննադատական նյութ, որտեղ դուք հիմնական թեման եք" if hot else f"Նյութը տարածվում է՝ {len(srcs(g))} աղբյուր"))
+                elif not old:
+                    fresh.append((subject, g, ""))
+        lines = []
+        for subject, g, why in urgent + fresh:
             lead = next((m for m in g if m["sentiment"] == "neg" and m["role"] == "main"), g[0])
             a = lead.get("articles") or {}
-            why = "Քննադատական նյութ, որտեղ դուք հիմնական թեման եք" if hot else f"Նյութը տարածվում է՝ {len(g)} աղբյուր"
-            srcs = sorted({src_name((m.get("articles") or {}).get("source")) for m in g})
-            tg(s["telegram_chat_id"], f"<b>Շտապ · {html.escape(subject)}</b>\n{why}\n\n"
-               f"<a href=\"{html.escape(a.get('url', ''))}\">{html.escape((a.get('title') or '')[:200])}</a>"
-               + (f"\n{html.escape(lead['summary'])}" if lead.get("summary") else "")
-               + (f"\n\nԱղբյուրներ՝ {html.escape(', '.join(srcs[:8]))}" if len(srcs) > 1 else "")
-               + "\n\nԱնջատել շտապ ծանուցումները՝ /alerts off")
-            sb_patch("mentions", "id=in.(" + ",".join(str(m["id"]) for m in g) + ")", {"alerted": True})
+            more = len(srcs(g)) - 1
+            lines.append(("🔴 <b>Շտապ</b> · " if why else "") + f"<b>{html.escape(subject)}</b> · {SENT.get(lead['sentiment'], '')}"
+                         + (f"\n{why}" if why else "")
+                         + f"\n<a href=\"{html.escape(a.get('url', ''))}\">{html.escape((a.get('title') or '')[:200])}</a>"
+                         + (f" <i>+{more} աղբյուր</i>" if more > 0 else "")
+                         + (f"\n{html.escape(lead['summary'])}" if lead.get("summary") else ""))
+        if lines:
+            head = "<b>MamulAI · Նոր հիշատակում</b>" if len(lines) == 1 else f"<b>MamulAI · {len(lines)} նոր հիշատակում</b>"
+            tg(s["telegram_chat_id"], head + "\n\n" + "\n\n".join(lines[:10])
+               + (f"\n\n…և ևս {len(lines) - 10}՝ https://mamulai.github.io/cabinet.html" if len(lines) > 10 else "")
+               + "\n\nԱնջատել այս ծանուցումները՝ /alerts off")
+        if done:
+            sb_patch("mentions", "id=in.(" + ",".join(str(m["id"]) for m in done) + ")", {"alerted": True})
 
 
 # ---------- Morning digest ----------
@@ -772,7 +800,7 @@ def send_digest(s, hours=26, only_unsent=True):
                 lines.append(f"…և ևս {len(groups) - 12} նյութ")
         tg(s["telegram_chat_id"], "\n".join(lines))
         if ms:
-            sb_patch("mentions", "id=in.(" + ",".join(str(m["id"]) for m in ms) + ")", {"sent": True})
+            sb_patch("mentions", "id=in.(" + ",".join(str(m["id"]) for m in ms) + ")", {"sent": True, "alerted": True})
 
 
 # ---------- Weekly report and scheduled checks ----------
