@@ -125,7 +125,7 @@ def handle_updates(wait=0):
 
 
 HELP = ("Հրամաններ.\n/status՝ ձեր մոնիթորինգը և այսօրվա հիշատակումները\n/today՝ ամփոփումը հիմա\n"
-        "/names՝ ձեր անունները և դրանց փոփոխումը\n/contact՝ հաղորդագրություն MamulAI-ին\n"
+        "/names՝ ձեր անունները և դրանց փոփոխումը\n/alerts՝ շտապ ծանուցումներ\n/contact՝ հաղորդագրություն MamulAI-ին\n"
         "/stop՝ դադարեցնել Telegram ծանուցումները\n/help՝ օգնություն\n\nԱմփոփումը գալիս է ամեն առավոտ 08:00-ին։ Կայք՝ https://mamulai.github.io")
 NAMES_HELP = ("Փոփոխելու համար.\n"
               "/add Անուն Ազգանուն, պաշտոն՝ ավելացնել անձ\n"
@@ -201,7 +201,7 @@ def activate_pending():
 
 
 def user_command(chat, text):
-    rows = sb_get("signups", f"telegram_chat_id=eq.{chat}&select=id,username,status,plan,names,telegram_chat_id&order=id")
+    rows = sb_get("signups", f"telegram_chat_id=eq.{chat}&select=id,username,status,plan,names,notify,telegram_chat_id&order=id")
     if text.startswith("/help") or not rows:
         return tg(chat, HELP if rows else "Ձեր Telegram-ը կապված չէ MamulAI հաշվի։ Գրանցվեք https://mamulai.github.io կայքում և հայտից հետո սեղմեք «Բացել @MamulAI_bot»։")
     s = rows[-1]
@@ -237,6 +237,15 @@ def user_command(chat, text):
         return tg(chat, f"«{html.escape(gone['name'])}» հեռացված է։")
     if text.startswith(("/add", "/fix", "/remove")):
         return tg(chat, NAMES_HELP)
+    if text.startswith("/alerts"):
+        on = not re.search(r"\b(off|անջատ)", text, re.I)
+        if text.strip() == "/alerts":
+            cur = (s.get("notify") or {}).get("instant") is not False
+            return tg(chat, f"Շտապ ծանուցումները {'միացված' if cur else 'անջատված'} են։\n"
+                      "Գալիս են անմիջապես, երբ դուք քննադատական նյութի հիմնական թեման եք, կամ նյութը տարածվում է 5+ աղբյուրում "
+                      "(բացի 23:00–08:00)։\n/alerts on՝ միացնել, /alerts off՝ անջատել")
+        sb_patch("signups", f"id=eq.{s['id']}", {"notify": {**(s.get("notify") or {}), "instant": on}})
+        return tg(chat, "Շտապ ծանուցումները միացված են։" if on else "Շտապ ծանուցումները անջատված են։ Առավոտյան ամփոփումը կշարունակի գալ։")
     if text.startswith("/stop"):
         sb_patch("signups", f"id=eq.{s['id']}", {"telegram_chat_id": None})
         return tg(chat, "Telegram ծանուցումները դադարեցված են։ Վերամիացնելու համար բացեք կայքում ստացած հղումը։")
@@ -253,7 +262,7 @@ def user_command(chat, text):
 
 def bot_setup():
     cmds = [{"command": "status", "description": "Ձեր մոնիթորինգը"}, {"command": "today", "description": "Ամփոփումը հիմա"},
-            {"command": "names", "description": "Անունները և դրանց փոփոխումը"}, {"command": "contact", "description": "Գրել MamulAI-ին"},
+            {"command": "names", "description": "Անունները և դրանց փոփոխումը"}, {"command": "alerts", "description": "Շտապ ծանուցումներ"}, {"command": "contact", "description": "Գրել MamulAI-ին"},
             {"command": "stop", "description": "Դադարեցնել ծանուցումները"}, {"command": "help", "description": "Օգնություն"}]
     requests.post(f"{TG}/setMyCommands", json={"commands": cmds}, timeout=20)
     requests.post(f"{TG}/setMyDescription", timeout=20, json={"description":
@@ -546,8 +555,10 @@ def ai_check(name, article):
     prompt = (f"Monitored {'organization' if name.get('type') == 'org' else 'person'}: {name['name']}"
               f"{' — ' + name['details'] if name.get('details') else ''}\n\nArticle title: {article['title']}\n"
               f"Article text: {article['body'][:3000]}\n\nIs this article about this exact {'organization' if name.get('type') == 'org' else 'person'} "
-              "(not someone else with a similar name)? Reply ONLY with JSON: "
-              '{"relevant": true|false, "sentiment": "pos"|"neu"|"neg" (tone toward the monitored name), '
+              "(not someone else with a similar name)? Report accusations as claims, never as facts. Reply ONLY with JSON: "
+              '{"relevant": true|false, "confidence": 0-100 (how sure you are it is this exact name), '
+              '"role": "main"|"secondary"|"list" (main subject of the article / one of the actors / only listed or named in passing), '
+              '"sentiment": "pos"|"neu"|"neg" (tone toward the monitored name), '
               '"summary": "1-2 sentence summary in Armenian of what the article says about them"}')
     for attempt in range(3):
         try:
@@ -580,7 +591,13 @@ def recent_articles(hours):
 def match_signup(s, hours=26, arts=None):
     arts = arts if arts is not None else recent_articles(hours)
     since = (datetime.now(timezone.utc) - timedelta(hours=hours + 2)).isoformat()
-    done = {(m["subject"], m["article_id"]) for m in sb_get("mentions", f"signup_id=eq.{s['id']}&created_at=gte.{since}&select=subject,article_id&limit=10000")}
+    prev = sb_get("mentions", f"signup_id=eq.{s['id']}&created_at=gte.{since}&select=subject,article_id,relevant,sentiment,summary,role,confidence,articles(title)&limit=10000")
+    done = {(m["subject"], m["article_id"]) for m in prev}
+    # same story already checked for this name (reprints, other sites) -> reuse the verdict, no second AI call
+    seen = {}
+    for m in prev:
+        if m["relevant"] is not None:
+            seen.setdefault(m["subject"], []).append((title_tokens((m.get("articles") or {}).get("title")), m))
     new = 0
     if True:
         for n in s["names"]:
@@ -590,12 +607,21 @@ def match_signup(s, hours=26, arts=None):
             for a in arts:
                 if (n["name"], a["id"]) in done or not rx.search((a["title"] or "") + " " + (a["body"] or "")):
                     continue
-                res = ai_check(n, a)
-                row = {"signup_id": s["id"], "subject": n["name"], "article_id": a["id"],
-                       "relevant": bool(res["relevant"]) if res else None,
+                toks = title_tokens(a["title"])
+                twin = next((m for t, m in seen.get(n["name"], []) if same_story(toks, t)), None)
+                res = dict(twin) if twin else ai_check(n, a)
+                conf = res.get("confidence") if res else None
+                rel = bool(res["relevant"]) if res else None
+                if rel and isinstance(conf, (int, float)) and conf < 50:
+                    rel = False  # too unsure: keep it out of the subscriber's feed
+                row = {"signup_id": s["id"], "subject": n["name"], "article_id": a["id"], "relevant": rel,
                        "sentiment": res.get("sentiment") if res else None,
-                       "summary": (res.get("summary") or "")[:600] if res else None}
+                       "summary": (res.get("summary") or "")[:600] if res else None,
+                       "role": res.get("role") if res and res.get("role") in ("main", "secondary", "list") else None,
+                       "confidence": int(conf) if isinstance(conf, (int, float)) else None}
                 sb_post("mentions", [row], upsert_on="signup_id,subject,article_id")
+                if res:
+                    seen.setdefault(n["name"], []).append((toks, row))
                 new += 1
     return new
 
@@ -613,6 +639,75 @@ def match_mentions():
             setting("ai_down_alert", NOW.strftime("%Y-%m-%d"))
 
 
+STOP = {"հետ", "համար", "մասին", "որը", "նաև", "այդ", "այս", "իսկ", "բայց", "որոնք", "ինչպես", "что", "это", "для", "with", "from", "that"}
+
+
+def title_tokens(t):
+    return {w for w in re.findall(r"\w{4,}", (t or "").lower()) if w not in STOP}
+
+
+def same_story(a, b):
+    """Two titles tell the same story when most of their words match (reprints, rewrites, Telegram reposts)."""
+    if len(a) < 3 or len(b) < 3:
+        return False
+    return len(a & b) / len(a | b) >= 0.5 or len(a & b) >= 0.7 * min(len(a), len(b))
+
+
+def stories(ms):
+    """Group mentions of one name into stories; the earliest mention leads each group."""
+    groups = []
+    for m in sorted(ms, key=lambda m: m["id"]):
+        toks = title_tokens((m.get("articles") or {}).get("title"))
+        for g in groups:
+            if same_story(toks, g["toks"]):
+                g["items"].append(m)
+                break
+        else:
+            groups.append({"toks": toks, "items": [m]})
+    return [g["items"] for g in groups]
+
+
+def src_name(u):
+    return re.sub(r"^(https?://)?(www\.)?", "", u or "").split("/")[0] if not (u or "").startswith("t.me/") else u
+
+
+def quiet_now():
+    h = (datetime.now(timezone.utc) + timedelta(hours=4)).hour
+    return h >= 23 or h < 8
+
+
+def instant_alerts():
+    """Telegram at once when a name is the main subject of a critical article, or a story spreads to 5+ sources."""
+    if quiet_now():
+        return
+    since = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
+    ms = sb_get("mentions", f"created_at=gte.{since}&relevant=is.true&select=id,signup_id,subject,sentiment,role,alerted,summary,"
+                            "articles(title,url,source)&order=id&limit=5000")
+    if not ms:
+        return
+    subs = {s["id"]: s for s in sb_get("signups", "status=eq.approved&telegram_chat_id=not.is.null&select=id,telegram_chat_id,notify")}
+    for (sid, subject) in {(m["signup_id"], m["subject"]) for m in ms}:
+        s = subs.get(sid)
+        if not s or (s.get("notify") or {}).get("instant") is False:
+            continue
+        for g in stories([m for m in ms if m["signup_id"] == sid and m["subject"] == subject]):
+            if all(m["alerted"] for m in g):
+                continue
+            hot = any(m["sentiment"] == "neg" and m["role"] == "main" for m in g)
+            if not hot and len({(m.get("articles") or {}).get("source") for m in g}) < 5:
+                continue
+            lead = next((m for m in g if m["sentiment"] == "neg" and m["role"] == "main"), g[0])
+            a = lead.get("articles") or {}
+            why = "Քննադատական նյութ, որտեղ դուք հիմնական թեման եք" if hot else f"Նյութը տարածվում է՝ {len(g)} աղբյուր"
+            srcs = sorted({src_name((m.get("articles") or {}).get("source")) for m in g})
+            tg(s["telegram_chat_id"], f"<b>Շտապ · {html.escape(subject)}</b>\n{why}\n\n"
+               f"<a href=\"{html.escape(a.get('url', ''))}\">{html.escape((a.get('title') or '')[:200])}</a>"
+               + (f"\n{html.escape(lead['summary'])}" if lead.get("summary") else "")
+               + (f"\n\nԱղբյուրներ՝ {html.escape(', '.join(srcs[:8]))}" if len(srcs) > 1 else "")
+               + "\n\nԱնջատել շտապ ծանուցումները՝ /alerts off")
+            sb_patch("mentions", "id=in.(" + ",".join(str(m["id"]) for m in g) + ")", {"alerted": True})
+
+
 # ---------- Morning digest ----------
 def digest():
     for s in sb_get("signups", "status=eq.approved&telegram_chat_id=not.is.null&select=id,telegram_chat_id,names"):
@@ -625,7 +720,7 @@ def send_digest(s, hours=26, only_unsent=True):
     since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
     if True:
         ms = sb_get("mentions", f"signup_id=eq.{s['id']}{'&sent=eq.false' if only_unsent else ''}&created_at=gte.{since}&or=(relevant.is.true,relevant.is.null)"
-                                "&select=id,subject,sentiment,summary,articles(title,url,source)&order=id")
+                                "&select=id,subject,sentiment,summary,role,articles(title,url,source)&order=id")
         lines = [f"<b>MamulAI · Մամուլը ձեր մասին</b>\n{(NOW + timedelta(hours=4)).strftime('%d.%m.%Y')}"]
         for n in s["names"]:
             mine = [m for m in ms if m["subject"] == n["name"]]
@@ -633,11 +728,19 @@ def send_digest(s, hours=26, only_unsent=True):
             if mine:
                 c = {k: sum(1 for m in mine if m["sentiment"] == k) for k in SENT}
                 lines.append(" · ".join(f"{SENT[k]} {c[k]}" for k in SENT if c[k]))
-            for m in mine[:12]:
+            groups = stories(mine)
+            # main-subject and critical stories first, then the widest-spread
+            groups.sort(key=lambda g: (-any(m["role"] == "main" for m in g), -any(m["sentiment"] == "neg" for m in g), -len(g)))
+            for g in groups[:12]:
+                m = g[0]
                 a = m.get("articles") or {}
                 tag = SENT.get(m["sentiment"], "Չստուգված")
-                lines.append(f"• [{tag}] <a href=\"{html.escape(a.get('url', ''))}\">{html.escape(a.get('title', '')[:140])}</a>"
+                more = sorted({src_name((x.get("articles") or {}).get("source")) for x in g[1:]} - {src_name(a.get("source"))})
+                lines.append(f"• [{tag}] <a href=\"{html.escape(a.get('url', ''))}\">{html.escape((a.get('title') or '')[:140])}</a>"
+                             + (f" <i>+{len(more)} աղբյուր</i>" if more else "")
                              + (f"\n  {html.escape(m['summary'])}" if m.get("summary") else ""))
+            if len(groups) > 12:
+                lines.append(f"…և ևս {len(groups) - 12} նյութ")
         tg(s["telegram_chat_id"], "\n".join(lines))
         if ms:
             sb_patch("mentions", "id=in.(" + ",".join(str(m["id"]) for m in ms) + ")", {"sent": True})
@@ -646,7 +749,7 @@ def send_digest(s, hours=26, only_unsent=True):
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "collect"
     if mode == "collect":
-        for step in (alert_new_signups, collect_articles, match_mentions):
+        for step in (alert_new_signups, collect_articles, match_mentions, instant_alerts):
             try:
                 step()
             except Exception as e:  # keep the other steps running
