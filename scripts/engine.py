@@ -775,6 +775,75 @@ def send_digest(s, hours=26, only_unsent=True):
             sb_patch("mentions", "id=in.(" + ",".join(str(m["id"]) for m in ms) + ")", {"sent": True})
 
 
+# ---------- Weekly report and scheduled checks ----------
+def weekly():
+    """Monday morning: the week in numbers per name, compared with the week before, plus the stories that mattered."""
+    now = datetime.now(timezone.utc)
+    w1, w2 = (now - timedelta(days=7)).isoformat(), (now - timedelta(days=14)).isoformat()
+    for s in sb_get("signups", "status=eq.approved&telegram_chat_id=not.is.null&select=id,telegram_chat_id,names"):
+        ms = sb_get("mentions", f"signup_id=eq.{s['id']}&created_at=gte.{w2}&relevant=is.true"
+                                "&select=id,subject,sentiment,role,summary,created_at,articles(title,url,source)&order=id&limit=10000")
+        start = (now + timedelta(hours=4) - timedelta(days=7)).strftime("%d.%m")
+        lines = [f"<b>MamulAI · Շաբաթվա ամփոփում</b>\n{start}–{(now + timedelta(hours=4)).strftime('%d.%m.%Y')}"]
+        for n in s["names"]:
+            mine = [m for m in ms if m["subject"] == n["name"]]
+            cur = stories([m for m in mine if m["created_at"] >= w1])
+            prev = stories([m for m in mine if m["created_at"] < w1])
+            diff = len(cur) - len(prev)
+            trend = "նույնքան, որքան նախորդ շաբաթ" if not diff else f"{'+' if diff > 0 else ''}{diff} նախորդ շաբաթվա համեմատ"
+            lines.append(f"\n<b>{html.escape(n['name'])}</b>՝ {len(cur)} նյութ ({trend})")
+            if not cur:
+                continue
+            c = {k: sum(1 for g in cur if g[0]["sentiment"] == k) for k in SENT}
+            lines.append(" · ".join(f"{SENT[k]} {c[k]}" for k in SENT if c[k]))
+            srcs = {}
+            for g in cur:
+                for m in g:
+                    k = src_name((m.get("articles") or {}).get("source"))
+                    srcs[k] = srcs.get(k, 0) + 1
+            top = sorted(srcs.items(), key=lambda x: -x[1])[:5]
+            lines.append("Ամենաակտիվ աղբյուրները՝ " + ", ".join(f"{html.escape(k)} ({v})" for k, v in top))
+            cur.sort(key=lambda g: (-any(m["role"] == "main" for m in g), -any(m["sentiment"] == "neg" for m in g), -len(g)))
+            for g in cur[:5]:
+                m, a = g[0], g[0].get("articles") or {}
+                lines.append(f"• [{SENT.get(m['sentiment'], '—')}] <a href=\"{html.escape(a.get('url', ''))}\">{html.escape((a.get('title') or '')[:140])}</a>"
+                             + (f" <i>{len(g)} աղբյուր</i>" if len(g) > 1 else ""))
+        lines.append("\nԲոլոր նյութերը՝ https://mamulai.github.io/cabinet.html")
+        tg(s["telegram_chat_id"], "\n".join(lines))
+
+
+def silent_sources():
+    """Tell the admin once a day which sources gave nothing in 24 hours."""
+    src = json.load(open(os.path.join(HERE, "sources.json"), encoding="utf-8"))
+    names = src["sites"] + ["t.me/" + c for c in src.get("telegram", [])]
+    since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+    seen, off = set(), 0
+    while True:
+        rows = sb_get("articles", f"fetched_at=gte.{since}&select=source&order=id&limit=1000&offset={off}")
+        seen |= {r["source"] for r in rows}
+        if len(rows) < 1000:
+            break
+        off += 1000
+    dead = [n for n in names if n not in seen]
+    if dead:
+        tg(setting("admin_chat_id"), f"<b>Աղբյուրներ առանց նյութի 24 ժամում՝ {len(dead)} / {len(names)}</b>\n"
+           + "\n".join("• " + html.escape(src_name(d)) for d in dead[:40])
+           + "\n\nՄանրամասն՝ https://mamulai.github.io/admin.html → Աղբյուրներ")
+
+
+def scheduled():
+    """Jobs the bot worker runs at fixed Yerevan times; settings remember what already ran."""
+    yt = datetime.now(timezone.utc) + timedelta(hours=4)
+    week = yt.strftime("%G-W%V")
+    if yt.weekday() == 0 and yt.hour >= 9 and setting("weekly_sent") != week:
+        setting("weekly_sent", week)
+        weekly()
+    today = yt.strftime("%Y-%m-%d")
+    if yt.hour >= 10 and setting("sources_checked") != today:
+        setting("sources_checked", today)
+        silent_sources()
+
+
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "collect"
     if mode == "collect":
@@ -786,6 +855,8 @@ if __name__ == "__main__":
                 print(step.__name__, "failed:", type(e).__name__, code)
     elif mode == "digest":
         digest()
+    elif mode == "weekly":
+        weekly()
     elif mode == "bot":  # long-polling worker: answers the bot within seconds, restarted by the schedule
         end = time.time() + 5.7 * 3600
         try:
@@ -799,6 +870,7 @@ if __name__ == "__main__":
                 activate_pending()
                 alert_name_changes()
                 ensure_auth_users()
+                scheduled()
             except Exception as e:
                 print("bot loop:", type(e).__name__, getattr(getattr(e, "response", None), "status_code", ""))
                 time.sleep(10)
