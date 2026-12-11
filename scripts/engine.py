@@ -155,7 +155,7 @@ def request_change(chat, s, action, name, idx=None):
     if action == "add" and len(s["names"]) + len(pend) >= lim:
         return tg(chat, f"«{PLAN_NAME.get(s.get('plan'), '')}» փաթեթում առավելագույնը {lim} անուն։ "
                   + ("Ավելիի համար ընտրեք ավելի մեծ փաթեթ՝ գրեք /contact։" if lim < MAX_NAMES else "Ավելիի համար գրեք /contact։"))
-    sb_post("name_changes", [{"signup_id": s["id"], "action": action, "idx": idx, "name": name}])
+    sb_post("name_changes", [{"signup_id": s["id"], "action": action, "idx": idx, "name": name, "notified": True}])
     cid = sb_get("name_changes", f"signup_id=eq.{s['id']}&status=eq.pending&select=id&order=id.desc&limit=1")[0]["id"]
     what = "Նոր անուն" if action == "add" else f"Ուղղում ({html.escape(s['names'][idx - 1]['name'])} →)"
     tg(setting("admin_chat_id"), f"<b>{what}</b> #{s['id']} {html.escape(s.get('username') or '')}\n"
@@ -185,6 +185,35 @@ def decide_change(chat, cid, ok):
     tg(chat, f"Պատրաստ է. վերջին 36 ժամում {found} նոր հիշատակում։")
     tg(s["telegram_chat_id"], f"«{html.escape(c['name']['name'])}» անունը հաստատված է։")
     send_digest(s, hours=36)
+
+
+def alert_name_changes():
+    """Name requests made in the cabinet: send the admin the same approve/reject buttons as from the bot."""
+    admin = setting("admin_chat_id")
+    for c in sb_get("name_changes", "status=eq.pending&notified=is.false&select=id,signup_id,action,idx,name&order=id"):
+        s = sb_get("signups", f"id=eq.{c['signup_id']}&select=id,username,names")[0]
+        old = s["names"][c["idx"] - 1]["name"] if c["action"] == "fix" and c["idx"] and c["idx"] <= len(s["names"]) else ""
+        what = "Նոր անուն" if c["action"] == "add" else f"Ուղղում ({html.escape(old)} →)"
+        n = c["name"]
+        tg(admin, f"<b>{what}</b> #{s['id']} {html.escape(s.get('username') or '')} · կաբինետից\n"
+           f"{html.escape(n['name'])} ({'կազմ.' if n.get('type') == 'org' else 'անձ'}) {html.escape(n.get('details') or '')}",
+           [[{"text": "Հաստատել", "callback_data": f"chg_ok:{c['id']}"}, {"text": "Մերժել", "callback_data": f"chg_no:{c['id']}"}]])
+        sb_patch("name_changes", f"id=eq.{c['id']}", {"notified": True})
+
+
+AUTH = os.environ["SUPABASE_URL"].rstrip("/") + "/auth/v1/admin/users"
+
+
+def ensure_auth_users():
+    """Every approved subscriber gets a sign-in account for the cabinet (sign-ups stay closed to everyone else)."""
+    for s in sb_get("signups", "status=eq.approved&auth_ready=is.false&select=id,email"):
+        if not s.get("email"):
+            continue
+        r = requests.post(AUTH, headers=SBH, timeout=30, json={"email": s["email"].strip().lower(), "email_confirm": True})
+        if r.ok or r.status_code == 422 or "already" in r.text:  # 422: the account exists already
+            sb_patch("signups", f"id=eq.{s['id']}", {"auth_ready": True})
+        else:
+            print("auth user failed", s["id"], r.status_code)
 
 
 def activate_pending():
@@ -768,6 +797,8 @@ if __name__ == "__main__":
                 handle_updates(wait=50)
                 alert_new_signups()
                 activate_pending()
+                alert_name_changes()
+                ensure_auth_users()
             except Exception as e:
                 print("bot loop:", type(e).__name__, getattr(getattr(e, "response", None), "status_code", ""))
                 time.sleep(10)
