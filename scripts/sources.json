@@ -108,21 +108,25 @@
   "user:a1plusnews",
   "user:MediamaxArmenia",
   "user:azatutyunradio",
-  "user:NewsamChannel",
   "user:CivilNetTV",
-  "@1lurer",
-  "@shanttv",
-  "@ArmeniaTV",
-  "@FactorTV",
-  "@KentronTV",
-  "@yerkirmedia",
-  "@168am",
-  "@armenpress",
-  "@hetqonline",
   "@Aravotdaily",
-  "@newsam",
-  "@ArmNewsTV",
-  "@panarmenian",
-  "@1inam"
- ]
+  "UCXxgKYtWciCqpTsoF-2QpXA",
+  "UClia-BLIAItGcb_bPk1UzOA",
+  "UCNHi3NPwZpHn4NRmf4SGbpw",
+  "UCfT_nrs29vctslkispB-bYQ",
+  "UCrFSBqAPTmlpFkugo2jMatg",
+  "UC-PehSe6V1pJ2ZsDgEIGSUQ",
+  "UCIpfnC5CGYcAIuvf-u3PbgQ",
+  "UCBXMnwZArTyg46gm6p9xGfw"
+ ],
+ "youtube_names": {
+  "UCXxgKYtWciCqpTsoF-2QpXA": "NEWS.am",
+  "UClia-BLIAItGcb_bPk1UzOA": "H1 NEWS",
+  "UCNHi3NPwZpHn4NRmf4SGbpw": "Shant News",
+  "UCfT_nrs29vctslkispB-bYQ": "Factor TV",
+  "UCrFSBqAPTmlpFkugo2jMatg": "Armenpress",
+  "UC-PehSe6V1pJ2ZsDgEIGSUQ": "Hetq",
+  "UCIpfnC5CGYcAIuvf-u3PbgQ": "PanArmenian",
+  "UCBXMnwZArTyg46gm6p9xGfw": "ATV"
+ }
 }

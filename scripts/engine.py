@@ -795,8 +795,26 @@ def stories(ms):
     return [g["items"] for g in groups]
 
 
+_YT = None
+
+
 def src_name(u):
-    return re.sub(r"^(https?://)?(www\.)?", "", u or "").split("/")[0] if not (u or "").startswith("t.me/") else u
+    """Readable source name for messages: news.am, t.me/channel, YouTube · H1 NEWS, google-found site."""
+    global _YT
+    u = u or ""
+    if u.startswith("youtube:"):
+        if _YT is None:
+            try:
+                _YT = json.load(open(os.path.join(HERE, "sources.json"), encoding="utf-8")).get("youtube_names", {})
+            except Exception:
+                _YT = {}
+        e = u[8:]
+        return "YouTube · " + _YT.get(e, e.replace("user:", "").lstrip("@"))
+    if u.startswith("news:"):
+        return u[5:]
+    if u.startswith("t.me/"):
+        return u
+    return re.sub(r"^(https?://)?(www\.)?", "", u).split("/")[0]
 
 
 def quiet_now():
