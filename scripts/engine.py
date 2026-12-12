@@ -106,6 +106,8 @@ def handle_updates(wait=0):
                 setting("admin_chat_id", chat)
                 admin = str(chat)
                 tg(chat, "Դուք MamulAI-ի ադմինն եք։ Նոր հայտերի մասին ծանուցումներ կստանաք այստեղ։\n/approve ID՝ հաստատել, /reject ID՝ մերժել, /pending՝ սպասող հայտեր։")
+            elif re.fullmatch(r"r_[a-f0-9]{10}", code):
+                link_recipient(chat, code[2:])
             elif code and re.fullmatch(r"[A-Za-z0-9]{6,32}", code):
                 rows = sb_get("signups", f"link_code=eq.{code}&select=id,status")
                 if rows:
@@ -122,6 +124,42 @@ def handle_updates(wait=0):
         else:
             user_command(chat, text)
     setting("tg_offset", offset)
+
+
+def tg_chats(s):
+    """The subscriber's own Telegram plus linked extra recipients (Team and Organization plans)."""
+    return [c for c in [s.get("telegram_chat_id")] + [r.get("tg") for r in s.get("recipients") or []] if c]
+
+
+def mail_to(s):
+    return [e for e in [s.get("email")] + [r.get("email") for r in s.get("recipients") or []] if e]
+
+
+def link_recipient(chat, code):
+    rows = sb_get("signups", "recipients=cs." + quote(json.dumps([{"code": code}])) + "&select=id,username,recipients,status")
+    if not rows:
+        return tg(chat, "Հրավերի հղումը չգտնվեց կամ հեռացվել է։ Խնդրեք բաժանորդին ուղարկել նորը։")
+    s = rows[0]
+    rec = s["recipients"]
+    for r in rec:
+        if r.get("code") == code:
+            r["tg"] = chat
+    sb_patch("signups", f"id=eq.{s['id']}", {"recipients": rec})
+    tg(chat, f"Դուք միացված եք որպես ստացող։ Այստեղ կստանաք MamulAI-ի ամփոփումները և նոր հիշատակումները։\n/stop՝ դադարեցնել։")
+
+
+def recipient_command(chat, text):
+    rows = sb_get("signups", "recipients=cs." + quote(json.dumps([{"tg": chat}])) + "&select=id,recipients")
+    if not rows:
+        return False
+    if text.startswith("/stop"):
+        for s in rows:
+            rec = [dict(r, tg=None) if r.get("tg") == chat else r for r in s["recipients"]]
+            sb_patch("signups", f"id=eq.{s['id']}", {"recipients": rec})
+        tg(chat, "Դադարեցված է։ Այլևս ծանուցումներ չեք ստանա։ Վերամիանալու համար բացեք հրավերի հղումը։")
+    else:
+        tg(chat, "Դուք ստանում եք MamulAI-ի ամփոփումները որպես ստացող։ Անունները և կարգավորումները փոխում է բաժանորդը։\n/stop՝ դադարեցնել։")
+    return True
 
 
 HELP = ("Հրամաններ.\n/status՝ ձեր մոնիթորինգը և այսօրվա հիշատակումները\n/today՝ ամփոփումը հիմա\n"
@@ -233,6 +271,8 @@ def activate_pending():
 
 def user_command(chat, text):
     rows = sb_get("signups", f"telegram_chat_id=eq.{chat}&select=id,username,status,plan,names,notify,telegram_chat_id&order=id")
+    if not rows and recipient_command(chat, text):
+        return
     if text.startswith("/help") or not rows:
         return tg(chat, HELP if rows else "Ձեր Telegram-ը կապված չէ MamulAI հաշվի։ Գրանցվեք https://mamulai.github.io կայքում և հայտից հետո սեղմեք «Բացել @MamulAI_bot»։")
     s = rows[-1]
@@ -833,12 +873,12 @@ def instant_alerts():
                             "articles(title,url,source)&order=id&limit=5000")
     if not ms:
         return
-    subs = {s["id"]: s for s in sb_get("signups", "status=eq.approved&telegram_chat_id=not.is.null&select=id,telegram_chat_id,notify")}
+    subs = {s["id"]: s for s in sb_get("signups", "status=eq.approved&select=id,telegram_chat_id,notify,recipients")}
     srcs = lambda g: {(m.get("articles") or {}).get("source") for m in g}
     for sid in {m["signup_id"] for m in ms}:
         s = subs.get(sid)
         mine = [m for m in ms if m["signup_id"] == sid]
-        if not s:
+        if not s or not tg_chats(s):
             continue
         if (s.get("notify") or {}).get("instant") is False:  # turned off: only the morning digest
             off = [str(m["id"]) for m in mine if not m["alerted"]]
@@ -872,9 +912,11 @@ def instant_alerts():
                          + (f"\n{html.escape(lead['summary'])}" if lead.get("summary") else ""))
         if lines:
             head = "<b>MamulAI · Նոր հիշատակում</b>" if len(lines) == 1 else f"<b>MamulAI · {len(lines)} նոր հիշատակում</b>"
-            tg(s["telegram_chat_id"], head + "\n\n" + "\n\n".join(lines[:10])
+            msg = (head + "\n\n" + "\n\n".join(lines[:10])
                + (f"\n\n…և ևս {len(lines) - 10}՝ https://mamulai.github.io/cabinet.html" if len(lines) > 10 else "")
                + "\n\nԱնջատել այս ծանուցումները՝ /alerts off")
+            for c in tg_chats(s):
+                tg(c, msg)
         if done:
             sb_patch("mentions", "id=in.(" + ",".join(str(m["id"]) for m in done) + ")", {"alerted": True})
 
@@ -941,7 +983,7 @@ def digest(force=False):
     if not force and setting("digest_sent") == today:
         return
     setting("digest_sent", today)
-    for s in sb_get("signups", "status=eq.approved&select=id,telegram_chat_id,email,names,notify"):
+    for s in sb_get("signups", "status=eq.approved&select=id,telegram_chat_id,email,names,notify,recipients"):
         try:
             send_digest(s, hours=26, email=True)
         except Exception as e:
@@ -949,8 +991,8 @@ def digest(force=False):
 
 
 def send_digest(s, hours=26, only_unsent=True, email=False, telegram=True, mark=True):
-    want_mail = email and s.get("email") and (s.get("notify") or {}).get("email") is not False
-    if not s.get("telegram_chat_id") and not want_mail:
+    want_mail = email and mail_to(s) and (s.get("notify") or {}).get("email") is not False
+    if not tg_chats(s) and not want_mail:
         return
     since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
     ms = sb_get("mentions", f"signup_id=eq.{s['id']}{'&sent=eq.false' if only_unsent else ''}&created_at=gte.{since}&or=(relevant.is.true,relevant.is.null)"
@@ -979,12 +1021,14 @@ def send_digest(s, hours=26, only_unsent=True, email=False, telegram=True, mark=
         if extra:
             lines.append(extra)
         sections.append((n["name"], counts, items, extra))
-    if telegram and s.get("telegram_chat_id"):
-        tg(s["telegram_chat_id"], "\n".join(lines))
+    if telegram:
+        for c in tg_chats(s):
+            tg(c, "\n".join(lines))
     if want_mail:
         total = sum(len(sec[2]) for sec in sections)
         body, text = email_digest(s, sections, date)
-        send_email(s["email"], f"MamulAI · {date} · " + (f"{total} նյութ ձեր մասին" if total else "նոր հիշատակում չկա"), body, text)
+        for to in mail_to(s):
+            send_email(to, f"MamulAI · {date} · " + (f"{total} նյութ ձեր մասին" if total else "նոր հիշատակում չկա"), body, text)
     if ms and mark:
         sb_patch("mentions", "id=in.(" + ",".join(str(m["id"]) for m in ms) + ")", {"sent": True, "alerted": True})
 
@@ -994,7 +1038,9 @@ def weekly():
     """Monday morning: the week in numbers per name, compared with the week before, plus the stories that mattered."""
     now = datetime.now(timezone.utc)
     w1, w2 = (now - timedelta(days=7)).isoformat(), (now - timedelta(days=14)).isoformat()
-    for s in sb_get("signups", "status=eq.approved&telegram_chat_id=not.is.null&select=id,telegram_chat_id,names"):
+    for s in sb_get("signups", "status=eq.approved&select=id,telegram_chat_id,names,recipients"):
+        if not tg_chats(s):
+            continue
         ms = sb_get("mentions", f"signup_id=eq.{s['id']}&created_at=gte.{w2}&relevant=is.true"
                                 "&select=id,subject,sentiment,role,summary,created_at,articles(title,url,source)&order=id&limit=10000")
         start = (now + timedelta(hours=4) - timedelta(days=7)).strftime("%d.%m")
@@ -1023,7 +1069,8 @@ def weekly():
                 lines.append(f"• [{SENT.get(m['sentiment'], '—')}] <a href=\"{html.escape(a.get('url', ''))}\">{html.escape((a.get('title') or '')[:140])}</a>"
                              + (f" <i>{len(g)} աղբյուր</i>" if len(g) > 1 else ""))
         lines.append("\nԲոլոր նյութերը՝ https://mamulai.github.io/cabinet.html")
-        tg(s["telegram_chat_id"], "\n".join(lines))
+        for c in tg_chats(s):
+            tg(c, "\n".join(lines))
 
 
 def silent_sources():
