@@ -5,7 +5,7 @@ python engine.py digest   - 08:00 Yerevan: morning summary to each approved subs
 """
 import html, json, os, re, sys, time
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 import feedparser
 import requests
@@ -487,6 +487,93 @@ def read_feed(site, feed, since):
     return out
 
 
+# ---------- Google News search per monitored name ----------
+GN_LANG = {"hy": "hl=hy&gl=AM&ceid=AM:hy", "ru": "hl=ru&gl=RU&ceid=RU:ru", "en": "hl=en-US&gl=US&ceid=US:en"}
+
+
+def gnews_queries():
+    """One query per name and script (Armenian, Russian, Latin), from the names of approved subscribers."""
+    qs = set()
+    for s in sb_get("signups", "status=eq.approved&select=names"):
+        for n in s["names"] or []:
+            forms = [n["name"]] + (n.get("variants") or [])
+            for lang, rx in (("hy", r"[\u0531-\u058F]"), ("ru", r"[\u0400-\u04FF]"), ("en", r"[A-Za-z]")):
+                f = next((f for f in forms if re.search(rx, f) and len(f.split()) >= (1 if n.get("type") == "org" else 2)), None)
+                if f:
+                    qs.add((lang, f.strip()))
+    return sorted(qs)
+
+
+def read_gnews(q, own_hosts, since):
+    lang, phrase = q
+    url = "https://news.google.com/rss/search?q=" + quote(f'"{phrase}" when:2d') + "&" + GN_LANG[lang]
+    try:
+        entries = feedparser.parse(requests.get(url, headers=UA, timeout=20).content).entries
+    except requests.RequestException as e:
+        print("gnews failed:", lang, type(e).__name__)
+        return []
+    out = []
+    for e in entries[:40]:
+        t = e.get("published_parsed")
+        pub = datetime(*t[:6], tzinfo=timezone.utc) if t else NOW
+        src = (e.get("source") or {})
+        host = re.sub(r"^(https?://)?(www\.)?", "", src.get("href", "")).split("/")[0]
+        if pub < since or not e.get("link") or host in own_hosts:
+            continue  # sites we already read directly stay out, so a story is not counted twice
+        title = clean(e.get("title"))
+        pub_name = src.get("title") or host
+        if pub_name and title.endswith(" - " + pub_name):
+            title = title[: -len(pub_name) - 3]
+        out.append({"url": e.link[:600], "source": "news:" + (host or pub_name or "google"), "title": title[:500],
+                    "body": title[:4000], "published_at": pub.isoformat()})
+    return out
+
+
+# ---------- YouTube channels (public RSS of each channel, no API key) ----------
+def youtube_feed(entry):
+    """entry: 'UC…' channel id, 'user:Name' or '@handle'; the resolved channel id is cached like site feeds."""
+    if entry.startswith("UC"):
+        return f"https://www.youtube.com/feeds/videos.xml?channel_id={entry}"
+    if entry.startswith("user:"):
+        return f"https://www.youtube.com/feeds/videos.xml?user={entry[5:]}"
+    cache = json.loads(setting("feeds") or "{}")
+    hit = cache.get("yt:" + entry)
+    if hit and not hit.startswith("none:"):
+        return hit
+    if hit == "none:" + NOW.strftime("%Y-%m-%d"):
+        return None
+    feed = None
+    try:
+        page = requests.get(f"https://www.youtube.com/{entry}", headers=UA, timeout=20).text
+        m = re.search(r'"(?:channelId|externalId)":"(UC[\w-]{22})"', page)
+        feed = f"https://www.youtube.com/feeds/videos.xml?channel_id={m.group(1)}" if m else None
+    except requests.RequestException:
+        pass
+    cache["yt:" + entry] = feed or "none:" + NOW.strftime("%Y-%m-%d")
+    setting("feeds", json.dumps(cache))
+    return feed
+
+
+def read_youtube(entry, feed, since):
+    if not feed:
+        return []
+    try:
+        entries = feedparser.parse(requests.get(feed, headers=UA, timeout=20).content).entries
+    except requests.RequestException as e:
+        print("youtube failed:", entry, type(e).__name__)
+        return []
+    out = []
+    for e in entries[:15]:
+        t = e.get("published_parsed")
+        pub = datetime(*t[:6], tzinfo=timezone.utc) if t else NOW
+        if pub < since or not e.get("link"):
+            continue
+        desc = e.get("media_description") or e.get("summary") or ""
+        out.append({"url": e.link[:600], "source": "youtube:" + entry, "title": clean(e.get("title"))[:500],
+                    "body": clean(desc)[:4000], "published_at": pub.isoformat()})
+    return out
+
+
 def read_telegram(ch, since):
     try:
         r = requests.get(f"https://t.me/s/{ch}", headers=UA, timeout=20)
@@ -521,6 +608,15 @@ def collect_articles():
     feeds = {site: find_feed(site) for site in src["sites"]}  # sequential: shares one settings cache
     jobs = [(read_feed, (site, f, since)) if f else (scrape_site, (site, since)) for site, f in feeds.items()]
     jobs += [(read_telegram, (ch, since)) for ch in src.get("telegram", [])]
+    yt = {e: youtube_feed(e) for e in src.get("youtube", [])}
+    jobs += [(read_youtube, (e, f, since)) for e, f in yt.items()]
+    own = {re.sub(r"^(https?://)?(www\.)?", "", x).split("/")[0] for x in src["sites"]}
+    try:
+        qs = gnews_queries()
+    except Exception as e:
+        print("gnews names failed", type(e).__name__)
+        qs = []
+    jobs += [(read_gnews, (q, own, NOW - timedelta(hours=48))) for q in qs[:120]]
 
     def run(job):
         try:
@@ -915,7 +1011,7 @@ def weekly():
 def silent_sources():
     """Tell the admin once a day which sources gave nothing in 24 hours."""
     src = json.load(open(os.path.join(HERE, "sources.json"), encoding="utf-8"))
-    names = src["sites"] + ["t.me/" + c for c in src.get("telegram", [])]
+    names = src["sites"] + ["t.me/" + c for c in src.get("telegram", [])] + ["youtube:" + y for y in src.get("youtube", [])]
     since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
     seen, off = set(), 0
     while True:
