@@ -134,7 +134,7 @@ NAMES_HELP = ("Փոփոխելու համար.\n"
               "/remove 1՝ հեռացնել 1-ին անունը\n\n"
               "Նոր և ուղղված անունները ակտիվանում են MamulAI-ի ստուգումից հետո (սովորաբար նույն օրը)։")
 MAX_NAMES = 10
-PLAN_LIMIT = {"individual": 1, "team": 3, "org": 10}
+PLAN_LIMIT = {"individual": 1, "team": 4, "org": 10}
 PLAN_NAME = {"individual": "Անհատական", "team": "Թիմ", "org": "Կազմակերպություն"}
 
 
