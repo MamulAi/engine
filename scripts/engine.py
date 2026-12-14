@@ -706,8 +706,8 @@ def enrich_names(s):
     names = s["names"]
     if not AI_KEY or all(n.get("variants") for n in names):
         return names
-    prompt = ("For each Armenian public figure or organization below, return the correctly spelled Armenian name "
-              "(fix obvious typos) and how Armenian, Russian and English media spell the full name. "
+    prompt = ("For each Armenian public figure or organization below, return how Russian and English media spell the full name "
+              "(first name and surname for people). Never change, correct or replace the name itself. "
               "Give only real spellings or transliterations of the same name, never translations of its parts or guesses. "
               "Reply ONLY with a JSON list in the same order: "
               '[{"name": "...", "variants": ["...", "..."]}]\n\n'
@@ -720,7 +720,11 @@ def enrich_names(s):
         txt = r.json()["content"][0]["text"]
         out = json.loads(txt[txt.find("["): txt.rfind("]") + 1])
         for n, o in zip(names, out):
-            n["variants"] = [v for v in [o.get("name")] + list(o.get("variants") or []) if v and v != n["name"]][:12]
+            # keep the subscriber's own spelling; take only Latin/Cyrillic spellings of the full name
+            # (the model once "corrected" Ռոմանոս into another first name, so Armenian rewrites are not trusted)
+            need = 1 if n.get("type") == "org" else 2
+            n["variants"] = [v.strip() for v in (o.get("variants") or []) if isinstance(v, str) and v.strip()
+                             and not re.search(r"[\u0531-\u058F]", v) and len(v.split()) >= need][:8]
         sb_patch("signups", f"id=eq.{s['id']}", {"names": names})
     except (requests.RequestException, ValueError, KeyError, TypeError) as e:
         print("enrich failed", type(e).__name__)
