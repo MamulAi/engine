@@ -273,7 +273,7 @@ def activate_pending():
 
 
 def user_command(chat, text):
-    rows = sb_get("signups", f"telegram_chat_id=eq.{chat}&select=id,username,status,plan,names,notify,telegram_chat_id&order=id")
+    rows = sb_get("signups", f"telegram_chat_id=eq.{chat}&select=id,username,status,plan,names,notify,telegram_chat_id,suspended&order=id")
     if not rows and recipient_command(chat, text):
         return
     if text.startswith("/help") or not rows:
@@ -326,6 +326,8 @@ def user_command(chat, text):
         return tg(chat, "Telegram ծանուցումները դադարեցված են։ Վերամիացնելու համար բացեք կայքում ստացած հղումը։")
     if s["status"] != "approved":
         return tg(chat, "Ձեր հայտը դեռ ստուգվում է։ Հաստատելուց անմիջապես հետո կստանաք առաջին ամփոփումը։")
+    if s.get("suspended"):  # /today, /status and anything else
+        return tg(chat, "Ձեր MamulAI մոնիթորինգը դադարեցված է, քանի որ ժամկետն ավարտվել է։ Վճարումից հետո այն անմիջապես կվերականգնվի։\n" + PAY_HELP)
     if text.startswith("/today"):
         return send_digest(s, hours=26, only_unsent=False)
     since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
