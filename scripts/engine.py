@@ -3,7 +3,7 @@
 python engine.py collect  - every 30 min: Telegram commands, new sign-up alerts, news collection, name matching, AI check
 python engine.py digest   - 08:00 Yerevan: morning summary to each approved subscriber
 """
-import html, json, os, re, sys, time
+import base64, html, json, os, re, sys, time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urljoin
 
@@ -124,6 +124,18 @@ def handle_updates(wait=0):
         else:
             user_command(chat, text)
     setting("tg_offset", offset)
+
+
+def tg_doc(chat_id, name, data, caption=""):
+    if not chat_id:
+        return
+    try:
+        r = requests.post(f"{TG}/sendDocument", timeout=60, data={"chat_id": chat_id, "caption": caption[:1000], "parse_mode": "HTML"},
+                          files={"document": (name, data, "application/pdf")})
+        if not r.ok:
+            print("telegram doc error", r.status_code)
+    except requests.RequestException as e:
+        print("telegram doc failed", type(e).__name__)
 
 
 def tg_chats(s):
@@ -950,7 +962,7 @@ MAIL_FROM = os.environ.get("MAIL_FROM", "santayour818@gmail.com")
 SITE = "https://mamulai.github.io"
 
 
-def send_email(to, subject, html_body, text_body):
+def send_email(to, subject, html_body, text_body, attachments=None):
     key = (os.environ.get("BREVO_API_KEY") or "").strip()  # a pasted secret often carries a trailing newline
     if not key or not to:
         return False
@@ -959,7 +971,9 @@ def send_email(to, subject, html_body, text_body):
                           headers={"api-key": key, "Content-Type": "application/json", "accept": "application/json"},
                           json={"sender": {"name": "MamulAI", "email": MAIL_FROM}, "to": [{"email": to}],
                                 "subject": subject, "htmlContent": html_body, "textContent": text_body,
-                                "headers": {"List-Unsubscribe": f"<{SITE}/cabinet.html>"}})
+                                "headers": {"List-Unsubscribe": f"<{SITE}/cabinet.html>"},
+                                **({"attachment": [{"name": n, "content": base64.b64encode(d).decode()} for n, d in attachments]}
+                                   if attachments else {})})
         if not r.ok:
             print("email error", r.status_code)
         return r.ok
@@ -1058,13 +1072,38 @@ def send_digest(s, hours=26, only_unsent=True, email=False, telegram=True, mark=
 
 
 # ---------- Weekly report and scheduled checks ----------
-def weekly():
+def week_pdf_entry(name, cur, prev, now):
+    """Numbers for one name in the weekly PDF; a story counts on the Yerevan date of its first mention."""
+    yt = lambda m: (datetime.fromisoformat(m["created_at"].replace("Z", "+00:00")) + timedelta(hours=4)).date()
+    today = (now + timedelta(hours=4)).date()
+    dates = [today - timedelta(days=k) for k in range(6, -1, -1)]
+    first = lambda g: min(yt(m) for m in g)
+    cnt = {}
+    for g in cur + prev:
+        cnt[first(g)] = cnt.get(first(g), 0) + 1
+    srcs = {}
+    for g in cur:
+        for m in g:
+            k = src_name((m.get("articles") or {}).get("source"))
+            srcs[k] = srcs.get(k, 0) + 1
+    top = sorted(cur, key=lambda g: (-any(m["role"] == "main" for m in g), -any(m["sentiment"] == "neg" for m in g), -len(g)))
+    return {"name": name, "cur": len(cur), "prev": len(prev),
+            "days": [(d.strftime("%d.%m"), cnt.get(d, 0), cnt.get(d - timedelta(days=7), 0)) for d in dates],
+            "tone": {k: sum(1 for g in cur if g[0]["sentiment"] == k) for k in SENT},
+            "sources": sorted(srcs.items(), key=lambda x: -x[1])[:6],
+            "stories": [(g[0]["sentiment"], (g[0].get("articles") or {}).get("title") or "", (g[0].get("articles") or {}).get("url") or "",
+                         len(g), g[0].get("summary") or "") for g in top[:6]]}
+
+
+def weekly(only=None):
     """Monday morning: the week in numbers per name, compared with the week before, plus the stories that mattered."""
     now = datetime.now(timezone.utc)
     w1, w2 = (now - timedelta(days=7)).isoformat(), (now - timedelta(days=14)).isoformat()
-    for s in sb_get("signups", "status=eq.approved&suspended=is.false&select=id,telegram_chat_id,names,recipients"):
-        if not tg_chats(s):
+    for s in sb_get("signups", "status=eq.approved&suspended=is.false&select=id,username,email,telegram_chat_id,names,notify,recipients"
+                    + (f"&id=eq.{only}" if only else "")):
+        if not tg_chats(s) and not mail_to(s):
             continue
+        pdf_names = []
         ms = sb_get("mentions", f"signup_id=eq.{s['id']}&created_at=gte.{w2}&relevant=is.true"
                                 "&select=id,subject,sentiment,role,summary,created_at,articles(title,url,source)&order=id&limit=10000")
         start = (now + timedelta(hours=4) - timedelta(days=7)).strftime("%d.%m")
@@ -1076,6 +1115,7 @@ def weekly():
             diff = len(cur) - len(prev)
             trend = "նույնքան, որքան նախորդ շաբաթ" if not diff else f"{'+' if diff > 0 else ''}{diff} նախորդ շաբաթվա համեմատ"
             lines.append(f"\n<b>{html.escape(n['name'])}</b>՝ {len(cur)} նյութ ({trend})")
+            pdf_names.append(week_pdf_entry(n["name"], cur, prev, now))
             if not cur:
                 continue
             c = {k: sum(1 for g in cur if g[0]["sentiment"] == k) for k in SENT}
@@ -1093,8 +1133,25 @@ def weekly():
                 lines.append(f"• [{SENT.get(m['sentiment'], '—')}] <a href=\"{html.escape(a.get('url', ''))}\">{html.escape((a.get('title') or '')[:140])}</a>"
                              + (f" <i>{len(g)} աղբյուր</i>" if len(g) > 1 else ""))
         lines.append("\nԲոլոր նյութերը՝ https://mamulai.github.io/cabinet.html")
+        period = f"{start}–{(now + timedelta(hours=4)).strftime('%d.%m.%Y')}"
+        try:
+            from report import build_pdf
+            pdf = build_pdf(s.get("username") or "", period, pdf_names)
+        except Exception as e:  # the text summary still goes out
+            print("weekly pdf failed", s["id"], type(e).__name__, e)
+            pdf = None
+        fname = f"MamulAI-{(now + timedelta(hours=4)).strftime('%Y-%m-%d')}.pdf"
         for c in tg_chats(s):
             tg(c, "\n".join(lines))
+            if pdf:
+                tg_doc(c, fname, pdf, "Շաբաթական հաշվետվությունը՝ գրաֆիկներով (PDF)")
+        if pdf and (s.get("notify") or {}).get("email") is not False:
+            for to in mail_to(s):
+                send_email(to, f"MamulAI · Շաբաթական հաշվետվություն · {period}",
+                           f"<p>Բարև Ձեզ,</p><p>Կցված է MamulAI-ի շաբաթական հաշվետվությունը ({period})՝ գրաֆիկներով։</p>"
+                           f"<p>Բոլոր նյութերը՝ <a href=\"{SITE}/cabinet.html\">{SITE}/cabinet.html</a></p>",
+                           f"Կցված է MamulAI-ի շաբաթական հաշվետվությունը ({period})։ Բոլոր նյութերը՝ {SITE}/cabinet.html",
+                           attachments=[(fname, pdf)])
 
 
 def silent_sources():
@@ -1187,6 +1244,10 @@ def scheduled():
         silent_sources()
     check_access()
 
+
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "weeklytest":  # the weekly summary and PDF for signup #2 only
+    weekly(only=2)
+    sys.exit()
 
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "collect"
