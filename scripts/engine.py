@@ -537,7 +537,7 @@ GN_LANG = {"hy": "hl=hy&gl=AM&ceid=AM:hy", "ru": "hl=ru&gl=RU&ceid=RU:ru", "en":
 def gnews_queries():
     """One query per name and script (Armenian, Russian, Latin), from the names of approved subscribers."""
     qs = set()
-    for s in sb_get("signups", "status=eq.approved&select=names"):
+    for s in sb_get("signups", "status=eq.approved&suspended=is.false&select=names"):
         for n in s["names"] or []:
             forms = [n["name"]] + (n.get("variants") or [])
             for lang, rx in (("hy", r"[\u0531-\u058F]"), ("ru", r"[\u0400-\u04FF]"), ("en", r"[A-Za-z]")):
@@ -817,7 +817,7 @@ def match_signup(s, hours=26, arts=None):
 
 
 def match_mentions():
-    subs = sb_get("signups", "status=eq.approved&select=id,names")
+    subs = sb_get("signups", "status=eq.approved&suspended=is.false&select=id,names")
     if not subs:
         return
     arts = recent_articles(26)
@@ -895,7 +895,7 @@ def instant_alerts():
                             "articles(title,url,source)&order=id&limit=5000")
     if not ms:
         return
-    subs = {s["id"]: s for s in sb_get("signups", "status=eq.approved&select=id,telegram_chat_id,notify,recipients")}
+    subs = {s["id"]: s for s in sb_get("signups", "status=eq.approved&suspended=is.false&select=id,telegram_chat_id,notify,recipients")}
     srcs = lambda g: {(m.get("articles") or {}).get("source") for m in g}
     for sid in {m["signup_id"] for m in ms}:
         s = subs.get(sid)
@@ -1005,7 +1005,7 @@ def digest(force=False):
     if not force and setting("digest_sent") == today:
         return
     setting("digest_sent", today)
-    for s in sb_get("signups", "status=eq.approved&select=id,telegram_chat_id,email,names,notify,recipients"):
+    for s in sb_get("signups", "status=eq.approved&suspended=is.false&select=id,telegram_chat_id,email,names,notify,recipients"):
         try:
             send_digest(s, hours=26, email=True)
         except Exception as e:
@@ -1060,7 +1060,7 @@ def weekly():
     """Monday morning: the week in numbers per name, compared with the week before, plus the stories that mattered."""
     now = datetime.now(timezone.utc)
     w1, w2 = (now - timedelta(days=7)).isoformat(), (now - timedelta(days=14)).isoformat()
-    for s in sb_get("signups", "status=eq.approved&select=id,telegram_chat_id,names,recipients"):
+    for s in sb_get("signups", "status=eq.approved&suspended=is.false&select=id,telegram_chat_id,names,recipients"):
         if not tg_chats(s):
             continue
         ms = sb_get("mentions", f"signup_id=eq.{s['id']}&created_at=gte.{w2}&relevant=is.true"
@@ -1114,6 +1114,62 @@ def silent_sources():
            + "\n\nՄանրամասն՝ https://mamulai.github.io/admin.html → Աղբյուրներ")
 
 
+# ---------- Trial / payment deadline ----------
+GRACE_DAYS = 3
+PAY_HELP = "Վճարման մանրամասները՝ https://mamulai.github.io/cabinet.html → Կարգավորումներ → Վճարում, կամ գրեք /contact"
+_access_at = [0.0]
+
+
+def check_access(force=False):
+    """Access runs to the later of paid_until / trial_until. Reminder 2 days before, a notice the day after,
+    suspension after 3 days of grace; restored automatically when the admin extends the trial or marks payment.
+    access_note remembers which notice went out for which end date, so each is sent once."""
+    if not force and time.time() - _access_at[0] < 600:
+        return
+    _access_at[0] = time.time()
+    today = (datetime.now(timezone.utc) + timedelta(hours=4)).date()
+    daytime = 10 <= (datetime.now(timezone.utc) + timedelta(hours=4)).hour < 21
+    admin = setting("admin_chat_id")
+    for s in sb_get("signups", "status=eq.approved&activated_at=not.is.null&select=id,username,email,telegram_chat_id,paid_until,trial_until,suspended,access_note"):
+        ends = [d for d in (s.get("paid_until"), s.get("trial_until")) if d]
+        if not ends:
+            continue
+        end = max(datetime.strptime(d[:10], "%Y-%m-%d").date() for d in ends)
+        left, paid = (end - today).days, bool(s.get("paid_until")) and s["paid_until"][:10] == end.isoformat()
+        kind = "Վճարված ժամկետն" if paid else "Փորձաշրջանն"
+        who = f"#{s['id']} ({html.escape(s.get('username') or '')})"
+        date = end.strftime("%d.%m.%Y")
+        note = lambda k: f"{k}:{end.isoformat()}"
+
+        def tell(subject, text):
+            tg(s.get("telegram_chat_id"), text)
+            if s.get("email"):
+                send_email(s["email"], subject, "<p>" + text.replace("\n", "<br>") + "</p>", text)
+
+        if s.get("suspended") and left >= -GRACE_DAYS:  # extended or paid: resume
+            sb_patch("signups", f"id=eq.{s['id']}", {"suspended": False, "access_note": note("resumed")})
+            tell("MamulAI մոնիթորինգը վերականգնված է", f"Ձեր MamulAI մոնիթորինգը վերականգնված է՝ մինչև {date}։ Շնորհակալություն։")
+            tg(admin, f"{who}՝ ծառայությունը վերականգնված է (մինչև {date})։")
+        elif not s.get("suspended") and left < -GRACE_DAYS:
+            sb_patch("signups", f"id=eq.{s['id']}", {"suspended": True, "access_note": note("suspended")})
+            tell("MamulAI մոնիթորինգը դադարեցված է", f"{kind} ավարտվել է {date}-ին, և Ձեր MamulAI մոնիթորինգը դադարեցված է։\n"
+                 f"Վճարումից հետո այն անմիջապես կվերականգնվի։\n{PAY_HELP}")
+            tg(admin, f"<b>{who}՝ ծառայությունը դադարեցված է</b>. {kind.lower()} ավարտվել է {date}-ին։\n"
+                      "Վերականգնելու համար ադմինի էջում լրացրեք «Վճարված մինչև» կամ սեղմեք «Փորձաշրջան +7 օր»։")
+        elif not daytime or s.get("suspended"):
+            continue
+        elif 0 <= left <= 2 and s.get("access_note") != note("warn"):
+            sb_patch("signups", f"id=eq.{s['id']}", {"access_note": note("warn")})
+            tell("MamulAI. ժամկետը մոտենում է ավարտին", f"{kind} ավարտվում է {date}-ին"
+                 + (f" ({left} օր)" if left else " (այսօր)") + "։ Որպեսզի մոնիթորինգը չընդհատվի, խնդրում ենք կատարել վճարումը։\n" + PAY_HELP)
+            tg(admin, f"{who}՝ {kind.lower()} ավարտվում է {date}-ին։ Հիշեցումն ուղարկված է։")
+        elif left < 0 and s.get("access_note") != note("ended"):
+            sb_patch("signups", f"id=eq.{s['id']}", {"access_note": note("ended")})
+            tell("MamulAI. ժամկետն ավարտվել է", f"{kind} ավարտվել է {date}-ին։ Մոնիթորինգը կշարունակվի ևս "
+                 f"{GRACE_DAYS + left + 1} օր, որից հետո կդադարեցվի մինչև վճարումը։\n" + PAY_HELP)
+            tg(admin, f"{who}՝ {kind.lower()} ավարտվել է {date}-ին, {GRACE_DAYS + left + 1} օրից կդադարեցվի։")
+
+
 def scheduled():
     """Jobs the bot worker runs at fixed Yerevan times; settings remember what already ran."""
     yt = datetime.now(timezone.utc) + timedelta(hours=4)
@@ -1127,6 +1183,7 @@ def scheduled():
     if yt.hour >= 10 and setting("sources_checked") != today:
         setting("sources_checked", today)
         silent_sources()
+    check_access()
 
 
 if __name__ == "__main__":
