@@ -678,16 +678,27 @@ def collect_articles():
 
 # ---------- Matching + AI ----------
 def name_regex(n):
-    stems = set()
+    """Organizations: the name's main word. People: first name AND surname together (any order, Armenian case
+    endings, "Է. Ղազարյան"), so another person with the same surname is not even sent to the AI."""
+    org = n.get("type") == "org"
+    pats = set()
     for form in [n["name"]] + list(n.get("variants") or []):
-        words = [w for w in re.findall(r"[\w\-]+", form) if len(w) >= 3]
+        words = [w for w in re.findall(r"[\w\-]+", form) if len(w) >= 2]
         if not words:
             continue
-        key = words[-1] if n.get("type") != "org" else words[0]
-        stems.add(key[:-1] if n.get("type") == "org" and len(key) > 5 else key)
-    if not stems:
+        if org:
+            key = words[0] if len(words[0]) >= 3 else form.strip()
+            pats.add(re.escape(key[:-1] if len(key) > 5 else key))
+        elif len(words) == 1:
+            continue  # a surname alone matches too many other people
+        else:
+            f, l = re.escape(words[0][:-1] if len(words[0]) > 4 else words[0]), re.escape(words[-1][:-1] if len(words[-1]) > 5 else words[-1])
+            pats.add(rf"{f}\w*\s+(?:[\w\-]+\s+)?{l}")      # Էդգար (Արմենի) Ղազարյան
+            pats.add(rf"{l}\w*\s+{f}")                      # Ղազարյան Էդգար
+            pats.add(rf"{re.escape(words[0][0])}\.\s*{l}")    # Է. Ղազարյան
+    if not pats:
         return None
-    return re.compile(r"(?<![\w])(?:" + "|".join(re.escape(x) for x in sorted(stems, key=len, reverse=True)) + ")", re.I)
+    return re.compile(r"(?<![\w])(?:" + "|".join(sorted(pats, key=len, reverse=True)) + ")", re.I)
 
 
 def enrich_names(s):
@@ -696,7 +707,7 @@ def enrich_names(s):
     if not AI_KEY or all(n.get("variants") for n in names):
         return names
     prompt = ("For each Armenian public figure or organization below, return the correctly spelled Armenian name "
-              "(fix obvious typos) and how Armenian, Russian and English media spell it (surname alone too for people). "
+              "(fix obvious typos) and how Armenian, Russian and English media spell the full name. "
               "Give only real spellings or transliterations of the same name, never translations of its parts or guesses. "
               "Reply ONLY with a JSON list in the same order: "
               '[{"name": "...", "variants": ["...", "..."]}]\n\n'
@@ -723,7 +734,11 @@ def ai_check(name, article):
     prompt = (f"Monitored {'organization' if name.get('type') == 'org' else 'person'}: {name['name']}"
               f"{' — ' + name['details'] if name.get('details') else ''}\n\nArticle title: {article['title']}\n"
               f"Article text: {article['body'][:3000]}\n\nIs this article about this exact {'organization' if name.get('type') == 'org' else 'person'} "
-              "(not someone else with a similar name)? Report accusations as claims, never as facts. Reply ONLY with JSON: "
+              "(not someone else with a similar name)? "
+              + ("A person counts only if the article names THIS person: the same first name and surname in any language or spelling, "
+                 "or an unambiguous reference such as their exact position. Someone with the same surname but another first name, "
+                 "or a namesake from another field, is NOT relevant. " if name.get("type") != "org" else "")
+              + "If you are not sure, answer relevant=false. Report accusations as claims, never as facts. Reply ONLY with JSON: "
               '{"relevant": true|false, "confidence": 0-100 (how sure you are it is this exact name), '
               '"role": "main"|"secondary"|"list" (main subject of the article / one of the actors / only listed or named in passing), '
               '"sentiment": "pos"|"neu"|"neg" (tone toward the monitored name), '
