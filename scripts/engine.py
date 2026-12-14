@@ -257,8 +257,11 @@ def ensure_auth_users():
 def activate_pending():
     """Approved (in the bot or on the admin page) but not yet started: fix names, look back 36h, send the first summary."""
     admin = setting("admin_chat_id")
-    for s in sb_get("signups", "status=eq.approved&activated_at=is.null&select=id,username,names,telegram_chat_id,email,notify"):
-        sb_patch("signups", f"id=eq.{s['id']}", {"activated_at": datetime.now(timezone.utc).isoformat()})
+    for s in sb_get("signups", "status=eq.approved&activated_at=is.null&select=id,username,names,telegram_chat_id,email,notify,paid_until,trial_until"):
+        start = {"activated_at": datetime.now(timezone.utc).isoformat()}
+        if not s.get("paid_until") and not s.get("trial_until"):  # 7-day free trial starts on approval
+            start["trial_until"] = ((datetime.now(timezone.utc) + timedelta(hours=4)).date() + timedelta(days=7)).isoformat()
+        sb_patch("signups", f"id=eq.{s['id']}", start)
         s["names"] = enrich_names(s)
         found = match_signup(s, hours=36)
         tg(admin, f"#{s['id']} ({html.escape(s['username'])}) ակտիվացված է. վերջին 36 ժամում {found} հիշատակում։"
