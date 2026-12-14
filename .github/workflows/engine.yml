@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "collect, digest, weekly or mailtest"
+        description: "collect, digest, weekly, weeklytest (PDF to #2 only) or mailtest"
         default: "collect"
 concurrency:
   group: engine
@@ -34,4 +34,5 @@ jobs:
           if [ -z "$MODE" ]; then
             if [ "${{ github.event.schedule }}" = "0 4 * * *" ]; then MODE=digest; else MODE=collect; fi
           fi
+          case "$MODE" in weekly*) pip install -q matplotlib==3.9.2 reportlab==4.2.5 ;; esac
           python scripts/engine.py "$MODE"
