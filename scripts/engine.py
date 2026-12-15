@@ -245,7 +245,7 @@ def alert_name_changes():
         old = s["names"][c["idx"] - 1]["name"] if c["action"] == "fix" and c["idx"] and c["idx"] <= len(s["names"]) else ""
         what = "Նոր անուն" if c["action"] == "add" else f"Ուղղում ({html.escape(old)} →)"
         n = c["name"]
-        tg(admin, f"<b>{what}</b> #{s['id']} {html.escape(s.get('username') or '')} · կաբինետից\n"
+        tg(admin, f"<b>{what}</b> #{s['id']} {html.escape(s.get('username') or '')} · անձնական էջից\n"
            f"{html.escape(n['name'])} ({'կազմ.' if n.get('type') == 'org' else 'անձ'}) {html.escape(n.get('details') or '')}",
            [[{"text": "Հաստատել", "callback_data": f"chg_ok:{c['id']}"}, {"text": "Մերժել", "callback_data": f"chg_no:{c['id']}"}]])
         sb_patch("name_changes", f"id=eq.{c['id']}", {"notified": True})
@@ -1007,9 +1007,9 @@ def email_digest(s, sections, date):
             f'<div style="font:800 22px Georgia,serif"><span style="background:#ffdf2e;padding:1px 7px">Մամուլ</span> AI</div>'
             f'<div style="font-size:13px;color:#5f5f5f;margin-top:6px">Մամուլը ձեր մասին · {date}</div>{"".join(blocks)}'
             f'<p style="margin-top:26px"><a href="{SITE}/cabinet.html" style="background:#ffdf2e;color:#111;border:1px solid #111;'
-            f'border-radius:999px;padding:10px 18px;text-decoration:none;font-weight:700">Բոլոր նյութերը կաբինետում</a></p>'
+            f'border-radius:999px;padding:10px 18px;text-decoration:none;font-weight:700">Բոլոր նյութերը Ձեր անձնական էջում</a></p>'
             f'<p style="font-size:12px;color:#888;margin-top:20px">Այս նամակը ստանում եք, որովհետև բաժանորդագրված եք MamulAI-ին։ '
-            f'Email-ով ամփոփումներն անջատելու համար բացեք <a href="{SITE}/cabinet.html" style="color:#888">կաբինետի</a> կարգավորումները։</p></div></div>')
+            f'Email-ով ամփոփումներն անջատելու համար բացեք <a href="{SITE}/cabinet.html" style="color:#888">անձնական էջի</a> կարգավորումները։</p></div></div>')
     text.append(f"Բոլոր նյութերը՝ {SITE}/cabinet.html")
     return body, "\n".join(text)
 
