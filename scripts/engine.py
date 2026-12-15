@@ -798,7 +798,9 @@ def ai_check(name, article):
               '{"relevant": true|false, "confidence": 0-100 (how sure you are it is this exact name), '
               '"role": "main"|"secondary"|"list" (main subject of the article / one of the actors / only listed or named in passing), '
               '"sentiment": "pos"|"neu"|"neg" (tone toward the monitored name), '
-              '"summary": "1-2 sentence summary in Armenian of what the article says about them"}')
+              '"summary": "1-2 sentence summary in Armenian of what the article says about them", '
+              '"declaration": true|false (true only if the article is about their asset or interest declaration, property, '
+              'real estate, cars, income, salary, wealth, business shares, gifts, or checks of these by the Corruption Prevention Commission)}')
     for attempt in range(3):
         try:
             r = requests.post("https://api.anthropic.com/v1/messages", timeout=60, headers={
@@ -830,7 +832,7 @@ def recent_articles(hours):
 def match_signup(s, hours=26, arts=None):
     arts = arts if arts is not None else recent_articles(hours)
     since = (datetime.now(timezone.utc) - timedelta(hours=hours + 2)).isoformat()
-    prev = sb_get("mentions", f"signup_id=eq.{s['id']}&created_at=gte.{since}&select=subject,article_id,relevant,sentiment,summary,role,confidence,articles(title)&limit=10000")
+    prev = sb_get("mentions", f"signup_id=eq.{s['id']}&created_at=gte.{since}&select=subject,article_id,relevant,sentiment,summary,role,confidence,topic,articles(title)&limit=10000")
     done = {(m["subject"], m["article_id"]) for m in prev}
     # same story already checked for this name (reprints, other sites) -> reuse the verdict, no second AI call
     seen = {}
@@ -857,12 +859,44 @@ def match_signup(s, hours=26, arts=None):
                        "sentiment": res.get("sentiment") if res else None,
                        "summary": (res.get("summary") or "")[:600] if res else None,
                        "role": res.get("role") if res and res.get("role") in ("main", "secondary", "list") else None,
-                       "confidence": int(conf) if isinstance(conf, (int, float)) else None}
+                       "confidence": int(conf) if isinstance(conf, (int, float)) else None,
+                       "topic": (res.get("topic") or ("decl" if res.get("declaration") is True else None)) if res else None}
                 sb_post("mentions", [row], upsert_on="signup_id,subject,article_id")
                 if res:
                     seen.setdefault(n["name"], []).append((toks, row))
                 new += 1
     return new
+
+
+DECL_RX = re.compile(r"հայտարարագ|գույք|բնակարան|առանձնատուն|հողատարածք|եկամուտ|աշխատավարձ|ԿԿՀ|Կոռուպցիայի կանխարգելման|"
+                     r"декларац|имуществ|недвижим|доход|квартир|declaration|property|assets|income|real estate", re.I)
+
+
+def topic_backfill(days=30):
+    """One-off: tag earlier relevant mentions about declarations / property (keyword filter, then a short AI check)."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    ms = sb_get("mentions", f"created_at=gte.{since}&relevant=is.true&topic=is.null&select=id,subject,articles(title,body)&limit=10000")
+    tagged = 0
+    for m in ms:
+        a = m.get("articles") or {}
+        text = (a.get("title") or "") + " " + (a.get("body") or "")
+        if not DECL_RX.search(text) or not AI_KEY:
+            continue
+        prompt = (f"Person or organization: {m['subject']}\nArticle title: {a.get('title')}\nArticle text: {(a.get('body') or '')[:3000]}\n\n"
+                  "Is this article about this name's asset or interest declaration, property, real estate, cars, income, salary, wealth, "
+                  'business shares, gifts, or checks of these by the Corruption Prevention Commission? Reply ONLY with JSON: {"declaration": true|false}')
+        try:
+            r = requests.post("https://api.anthropic.com/v1/messages", timeout=60, headers={
+                "x-api-key": AI_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+                json={"model": MODEL, "max_tokens": 30, "messages": [{"role": "user", "content": prompt}]})
+            r.raise_for_status()
+            txt = r.json()["content"][0]["text"]
+            if json.loads(txt[txt.find("{"): txt.rfind("}") + 1]).get("declaration") is True:
+                sb_patch("mentions", f"id=eq.{m['id']}", {"topic": "decl"})
+                tagged += 1
+        except (requests.RequestException, ValueError, KeyError) as e:
+            print("topic check failed", type(e).__name__)
+    print("declaration mentions tagged:", tagged, "of", len(ms))
 
 
 def match_mentions():
@@ -992,7 +1026,7 @@ def instant_alerts():
     if quiet_now():
         return
     since = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
-    ms = sb_get("mentions", f"created_at=gte.{since}&relevant=is.true&select=id,signup_id,subject,sentiment,role,alerted,summary,"
+    ms = sb_get("mentions", f"created_at=gte.{since}&relevant=is.true&select=id,signup_id,subject,sentiment,role,alerted,summary,topic,"
                             "articles(title,url,source)&order=id&limit=5000")
     if not ms:
         return
@@ -1020,8 +1054,10 @@ def instant_alerts():
                 hot = any(m["sentiment"] == "neg" and m["role"] == "main" for m in new) and \
                     not any(m["sentiment"] == "neg" and m["role"] == "main" for m in old)
                 spread = len(srcs(g)) >= 5 and len(srcs(old)) < 5
-                if hot or spread:
-                    urgent.append((subject, g, "Քննադատական նյութ, որտեղ դուք հիմնական թեման եք" if hot else f"Նյութը տարածվում է՝ {len(srcs(g))} աղբյուր"))
+                decl = any(m.get("topic") == "decl" for m in new) and not any(m.get("topic") == "decl" for m in old)
+                if decl or hot or spread:
+                    urgent.append((subject, g, "Հայտարարագիր և գույք" + (" · քննադատական" if hot else "") if decl else
+                                   "Քննադատական նյութ, որտեղ Դուք հիմնական թեման եք" if hot else f"Նյութը տարածվում է՝ {len(srcs(g))} աղբյուր"))
                 elif not old:
                     fresh.append((subject, g, ""))
         lines = []
@@ -1043,7 +1079,7 @@ def instant_alerts():
                 tg(c, msg)
             subject, g, why = (urgent + fresh)[0]
             a = (g[0].get("articles") or {})
-            send_push(pushes.get(sid), ("Շտապ · " if why else "") + subject + (f" · ևս {len(lines) - 1} նյութ" if len(lines) > 1 else ""),
+            send_push(pushes.get(sid), ("Շտապ · Հայտարարագիր · " if why.startswith("Հայտարարագիր") else "Շտապ · " if why else "") + subject + (f" · ևս {len(lines) - 1} նյութ" if len(lines) > 1 else ""),
                       a.get("title") or "Նոր հիշատակում", tag=f"alert-{sid}")
         if done:
             sb_patch("mentions", "id=in.(" + ",".join(str(m["id"]) for m in done) + ")", {"alerted": True})
@@ -1079,7 +1115,7 @@ TONE_COLOR = {"pos": "#11804a", "neg": "#e0372b", "neu": "#2153e0"}
 
 def email_digest(s, sections, date):
     """sections: [(name, counts_line, [(tone, title, url, more, summary), ...], extra)]"""
-    blocks, text = [], [f"MamulAI · Մամուլը ձեր մասին · {date}", ""]
+    blocks, text = [], [f"MamulAI · Մամուլը Ձեր մասին · {date}", ""]
     for name, counts, items, extra in sections:
         rows = "".join(
             f'<tr><td style="padding:10px 0;border-top:1px solid #e4e2db">'
@@ -1097,7 +1133,7 @@ def email_digest(s, sections, date):
     body = (f'<div style="background:#f6f5f1;padding:24px 12px;font-family:Arial,sans-serif;color:#111">'
             f'<div style="max-width:620px;margin:0 auto;background:#fff;border:1px solid #e4e2db;border-radius:14px;padding:24px">'
             f'<div style="font:800 22px Georgia,serif"><span style="background:#ffdf2e;padding:1px 7px">Մամուլ</span> AI</div>'
-            f'<div style="font-size:13px;color:#5f5f5f;margin-top:6px">Մամուլը ձեր մասին · {date}</div>{"".join(blocks)}'
+            f'<div style="font-size:13px;color:#5f5f5f;margin-top:6px">Մամուլը Ձեր մասին · {date}</div>{"".join(blocks)}'
             f'<p style="margin-top:26px"><a href="{SITE}/cabinet.html" style="background:#ffdf2e;color:#111;border:1px solid #111;'
             f'border-radius:999px;padding:10px 18px;text-decoration:none;font-weight:700">Բոլոր նյութերը Ձեր անձնական էջում</a></p>'
             f'<p style="font-size:12px;color:#888;margin-top:20px">Այս նամակը ստանում եք, որովհետև բաժանորդագրված եք MamulAI-ին։ '
@@ -1128,15 +1164,20 @@ def send_digest(s, hours=26, only_unsent=True, email=False, telegram=True, mark=
         return
     since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
     ms = sb_get("mentions", f"signup_id=eq.{s['id']}{'&sent=eq.false' if only_unsent else ''}&created_at=gte.{since}&or=(relevant.is.true,relevant.is.null)"
-                            "&select=id,subject,sentiment,summary,role,articles(title,url,source)&order=id")
+                            "&select=id,subject,sentiment,summary,role,topic,articles(title,url,source)&order=id")
     date = (datetime.now(timezone.utc) + timedelta(hours=4)).strftime("%d.%m.%Y")
-    lines = [f"<b>MamulAI · Մամուլը ձեր մասին</b>\n{date}"]
-    sections = []
+    lines = [f"<b>MamulAI · Մամուլը Ձեր մասին</b>\n{date}"]
+    sections, decl = [], []
     for n in s["names"]:
         mine = [m for m in ms if m["subject"] == n["name"]]
         groups = stories(mine)
         # main-subject and critical stories first, then the widest-spread
         groups.sort(key=lambda g: (-any(m["role"] == "main" for m in g), -any(m["sentiment"] == "neg" for m in g), -len(g)))
+        for g in groups:
+            if any(m.get("topic") == "decl" for m in g):
+                a = g[0].get("articles") or {}
+                more = len({src_name((x.get("articles") or {}).get("source")) for x in g[1:]} - {src_name(a.get("source"))})
+                decl.append((g[0]["sentiment"], f"{n['name']} · " + (a.get("title") or "")[:150], a.get("url", ""), more, g[0].get("summary") or ""))
         c = {k: sum(1 for g in groups if g[0]["sentiment"] == k) for k in SENT}
         counts = f"{len(groups)} նյութ" + ("՝ " + " · ".join(f"{SENT[k]} {c[k]}" for k in SENT if c[k]) if groups else "")
         lines.append(f"\n<b>{html.escape(n['name'])}</b>՝ {counts}")
@@ -1153,11 +1194,17 @@ def send_digest(s, hours=26, only_unsent=True, email=False, telegram=True, mark=
         if extra:
             lines.append(extra)
         sections.append((n["name"], counts, items, extra))
+    if decl:  # asset-declaration stories lead the digest, in their own section
+        dl = [f"\n🏠 <b>Հայտարարագիր և գույք</b>՝ {len(decl)} նյութ"] + [
+            f"• [{SENT.get(t, 'Չստուգված')}] <a href=\"{html.escape(u)}\">{html.escape(ti)}</a>" + (f" <i>+{mo} աղբյուր</i>" if mo else "")
+            + (f"\n  {html.escape(sm)}" if sm else "") for t, ti, u, mo, sm in decl[:10]]
+        lines[1:1] = dl
+        sections.insert(0, ("Հայտարարագիր և գույք", f"{len(decl)} նյութ", decl[:10], ""))
     if telegram:
         for c in tg_chats(s):
             tg(c, "\n".join(lines))
     if want_mail:
-        total = sum(len(sec[2]) for sec in sections)
+        total = sum(len(sec[2]) for sec in sections[1 if decl else 0:])
         body, text = email_digest(s, sections, date)
         for to in mail_to(s):
             send_email(to, f"MamulAI · {date} · " + (f"{total} նյութ ձեր մասին" if total else "նոր հիշատակում չկա"), body, text)
@@ -1180,13 +1227,15 @@ def week_pdf_entry(name, cur, prev, now):
         for m in g:
             k = src_name((m.get("articles") or {}).get("source"))
             srcs[k] = srcs.get(k, 0) + 1
-    top = sorted(cur, key=lambda g: (-any(m["role"] == "main" for m in g), -any(m["sentiment"] == "neg" for m in g), -len(g)))
+    top = sorted(cur, key=lambda g: (-any(m.get("topic") == "decl" for m in g), -any(m["role"] == "main" for m in g),
+                                     -any(m["sentiment"] == "neg" for m in g), -len(g)))
     return {"name": name, "cur": len(cur), "prev": len(prev),
             "days": [(d.strftime("%d.%m"), cnt.get(d, 0), cnt.get(d - timedelta(days=7), 0)) for d in dates],
             "tone": {k: sum(1 for g in cur if g[0]["sentiment"] == k) for k in SENT},
             "sources": sorted(srcs.items(), key=lambda x: -x[1])[:6],
+            "decl": sum(1 for g in cur if any(m.get("topic") == "decl" for m in g)),
             "stories": [(g[0]["sentiment"], (g[0].get("articles") or {}).get("title") or "", (g[0].get("articles") or {}).get("url") or "",
-                         len(g), g[0].get("summary") or "") for g in top[:6]]}
+                         len(g), g[0].get("summary") or "", any(m.get("topic") == "decl" for m in g)) for g in top[:6]]}
 
 
 def weekly(only=None):
@@ -1199,7 +1248,7 @@ def weekly(only=None):
             continue
         pdf_names = []
         ms = sb_get("mentions", f"signup_id=eq.{s['id']}&created_at=gte.{w2}&relevant=is.true"
-                                "&select=id,subject,sentiment,role,summary,created_at,articles(title,url,source)&order=id&limit=10000")
+                                "&select=id,subject,sentiment,role,summary,topic,created_at,articles(title,url,source)&order=id&limit=10000")
         start = (now + timedelta(hours=4) - timedelta(days=7)).strftime("%d.%m")
         lines = [f"<b>MamulAI · Շաբաթվա ամփոփում</b>\n{start}–{(now + timedelta(hours=4)).strftime('%d.%m.%Y')}"]
         for n in s["names"]:
@@ -1356,6 +1405,8 @@ if __name__ == "__main__":
         digest()
     elif mode == "weekly":
         weekly()
+    elif mode == "topicfill":
+        topic_backfill()
     elif mode == "mailtest":  # email only, last 24h, nothing marked as sent
         for s in sb_get("signups", "id=eq.2&select=id,telegram_chat_id,email,names,notify"):
             send_digest(s, hours=24, only_unsent=False, email=True, telegram=False, mark=False)

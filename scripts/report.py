@@ -172,7 +172,9 @@ def build_pdf(subscriber, period, names, site="https://mamulai.github.io"):
         if i or len(names) > 1:
             flow.append(PageBreak())
         head = [Paragraph(escape(n["name"]), H2),
-                Paragraph(f"{n['cur']} նյութ · նախորդ շաբաթ՝ {n['prev']} ({_change(n['cur'], n['prev'])})", SMALL), Spacer(1, 3 * mm)]
+                Paragraph(f"{n['cur']} նյութ · նախորդ շաբաթ՝ {n['prev']} ({_change(n['cur'], n['prev'])})"
+                          + (f" · <font color=\"#8a5a00\"><b>հայտարարագրի և գույքի մասին՝ {n['decl']}</b></font>" if n.get("decl") else ""), SMALL),
+                Spacer(1, 3 * mm)]
         if not n["cur"]:
             flow += head + [Paragraph("Այս շաբաթ նոր հիշատակում չի գտնվել։", P)]
             continue
@@ -182,8 +184,10 @@ def build_pdf(subscriber, period, names, site="https://mamulai.github.io"):
                                   ("RIGHTPADDING", (0, 0), (-1, -1), 0)]))
         flow.append(KeepTogether(head + [grid]))
         flow += [Spacer(1, 4 * mm), Paragraph("Շաբաթվա կարևոր նյութերը", H2)]
-        for tone, title, url, nsrc, summary in n["stories"][:6]:
+        for tone, title, url, nsrc, summary, *rest in n["stories"][:6]:
             tag = f'<font color="{TONE.get(tone, INK2) if tone != "neu" else INK2}"><b>{TONE_NAME.get(tone, "Չստուգված")}</b></font>'
+            if rest and rest[0]:
+                tag += ' <font color="#8a5a00"><b>· Հայտարարագիր և գույք</b></font>'
             more = f' <font color="{INK2}">· {nsrc} աղբյուր</font>' if nsrc > 1 else ""
             body = f'{tag}{more}<br/><link href="{escape(url, {chr(34): "&quot;"})}" color="{INK}"><b>{escape(title[:160])}</b></link>'
             if summary:
