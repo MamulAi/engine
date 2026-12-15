@@ -185,8 +185,8 @@ NAMES_HELP = ("Փոփոխելու համար.\n"
               "/fix 1 Ճիշտ գրություն՝ ուղղել 1-ին անունը\n"
               "/remove 1՝ հեռացնել 1-ին անունը\n\n"
               "Նոր և ուղղված անունները ակտիվանում են MamulAI-ի ստուգումից հետո (սովորաբար նույն օրը)։")
-MAX_NAMES = 10
-PLAN_LIMIT = {"individual": 1, "team": 4, "org": 10}
+MAX_NAMES = 15
+PLAN_LIMIT = {"individual": 1, "team": 5, "org": 15}
 PLAN_NAME = {"individual": "Անհատական", "team": "Թիմ", "org": "Կազմակերպություն"}
 
 
@@ -1090,6 +1090,24 @@ MAIL_FROM = os.environ.get("MAIL_FROM", "santayour818@gmail.com")
 SITE = "https://mamulai.github.io"
 
 
+EMAIL_WARN = 250  # Brevo free plan: 300 emails a day
+
+
+def count_email():
+    """Daily count of sent emails; the admin gets one Telegram note when it nears the free-plan limit."""
+    try:
+        day = datetime.now(timezone.utc).date().isoformat()
+        d, _, n = (setting("email_count") or "").partition(":")
+        n = int(n) + 1 if d == day and n.isdigit() else 1
+        setting("email_count", f"{day}:{n}")
+        if n >= EMAIL_WARN and setting("email_warned") != day:
+            setting("email_warned", day)
+            tg(setting("admin_chat_id"), f"<b>Email-ի սահմանաչափ</b>\nԱյսօր ուղարկվել է {n} նամակ։ Brevo-ի անվճար պլանը թույլ է տալիս օրական 300։ "
+               "Ժամանակն է անցնել Starter պլանի, թե չէ օրվա վերջին նամակները չեն ուղարկվի։")
+    except Exception as e:  # counting must never block sending
+        print("email count failed", type(e).__name__)
+
+
 def send_email(to, subject, html_body, text_body, attachments=None):
     key = (os.environ.get("BREVO_API_KEY") or "").strip()  # a pasted secret often carries a trailing newline
     if not key or not to:
@@ -1104,6 +1122,8 @@ def send_email(to, subject, html_body, text_body, attachments=None):
                                    if attachments else {})})
         if not r.ok:
             print("email error", r.status_code)
+        else:
+            count_email()
         return r.ok
     except (requests.RequestException, ValueError) as e:
         print("email failed", type(e).__name__)
