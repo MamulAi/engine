@@ -106,6 +106,8 @@ def handle_updates(wait=0):
                 setting("admin_chat_id", chat)
                 admin = str(chat)
                 tg(chat, "Դուք MamulAI-ի ադմինն եք։ Նոր հայտերի մասին ծանուցումներ կստանաք այստեղ։\n/approve ID՝ հաստատել, /reject ID՝ մերժել, /pending՝ սպասող հայտեր։")
+            elif code == "ej":
+                user_command(chat, "/ej")
             elif re.fullmatch(r"r_[a-f0-9]{10}", code):
                 link_recipient(chat, code[2:])
             elif code and re.fullmatch(r"[A-Za-z0-9]{6,32}", code):
@@ -266,6 +268,27 @@ def ensure_auth_users():
             print("auth user failed", s["id"], r.status_code)
 
 
+def login_token(email):
+    """One-time sign-in token for the personal page: a magic link made without sending an email."""
+    try:
+        r = requests.post(AUTH.rsplit("/users", 1)[0] + "/generate_link", headers=SBH, timeout=30,
+                          json={"type": "magiclink", "email": email.strip().lower()})
+        if not r.ok:
+            print("login link failed", r.status_code)
+            return None
+        j = r.json()
+        return j.get("hashed_token") or (j.get("properties") or {}).get("hashed_token")
+    except (requests.RequestException, ValueError) as e:
+        print("login link error", type(e).__name__)
+        return None
+
+
+def page_button(s):
+    """Inline button that opens the personal page inside Telegram, already signed in."""
+    t = login_token(s["email"]) if s.get("email") else None
+    return [[{"text": "Բացել իմ էջը", "web_app": {"url": f"{SITE}/cabinet.html" + (f"?th={t}" if t else "")}}]]
+
+
 def activate_pending():
     """Approved (in the bot or on the admin page) but not yet started: fix names, look back 36h, send the first summary."""
     admin = setting("admin_chat_id")
@@ -285,13 +308,19 @@ def activate_pending():
 
 
 def user_command(chat, text):
-    rows = sb_get("signups", f"telegram_chat_id=eq.{chat}&select=id,username,status,plan,names,notify,telegram_chat_id,suspended&order=id")
+    rows = sb_get("signups", f"telegram_chat_id=eq.{chat}&select=id,username,email,status,plan,names,notify,telegram_chat_id,suspended&order=id")
     if not rows and recipient_command(chat, text):
         return
     if text.startswith("/help") or not rows:
         return tg(chat, HELP if rows else "Ձեր Telegram-ը կապված չէ MamulAI հաշվի։ Գրանցվեք https://mamulai.github.io կայքում և հայտից հետո սեղմեք «Բացել @MamulAI_bot»։")
     s = rows[-1]
     s.setdefault("username", "")
+    if text.startswith(("/ej", "/page")) or text in ("Իմ էջը", "իմ էջը"):
+        if s.get("status") != "approved":
+            return tg(chat, "Ձեր էջը հասանելի կլինի հայտը հաստատելուց հետո։")
+        return tg(chat, "Ձեր անձնական էջը՝ բոլոր հիշատակումները, անունները և կարգավորումները։\n"
+                        "Կոճակը գործում է մեկ անգամ և մեկ ժամ. հետո բոլոր հաջորդ անգամները էջը կբացվի ներքևի «Իմ էջը» կոճակով։",
+                  buttons=page_button(s))
     if text.startswith("/contact"):
         body = text[8:].strip()
         if not body:
@@ -350,10 +379,16 @@ def user_command(chat, text):
 
 
 def bot_setup():
-    cmds = [{"command": "status", "description": "Ձեր մոնիթորինգը"}, {"command": "today", "description": "Ամփոփումը հիմա"},
+    cmds = [{"command": "ej", "description": "Բացել իմ էջը"}, {"command": "status", "description": "Ձեր մոնիթորինգը"}, {"command": "today", "description": "Ամփոփումը հիմա"},
             {"command": "names", "description": "Անունները և դրանց փոփոխումը"}, {"command": "alerts", "description": "Նոր հիշատակումների ծանուցումներ"}, {"command": "contact", "description": "Գրել MamulAI-ին"},
             {"command": "stop", "description": "Դադարեցնել ծանուցումները"}, {"command": "help", "description": "Օգնություն"}]
     requests.post(f"{TG}/setMyCommands", json={"commands": cmds}, timeout=20)
+    requests.post(f"{TG}/setChatMenuButton", timeout=20, json={"menu_button": {
+        "type": "web_app", "text": "Իմ էջը", "web_app": {"url": f"{SITE}/cabinet.html"}}})
+    try:
+        vapid_keys()  # push keys exist before the first subscriber asks for them
+    except Exception as e:
+        print("vapid keys", type(e).__name__)
     requests.post(f"{TG}/setMyDescription", timeout=20, json={"description":
         "MamulAI-ն ամեն օր ստուգում է հայկական մամուլը և Telegram ալիքները, գտնում ձեր կամ ձեր կազմակերպության անունը "
         "և ամեն առավոտ 08:00-ին ուղարկում ամփոփում։ Գրանցում՝ https://mamulai.github.io"})
@@ -898,6 +933,58 @@ def quiet_now():
     return h >= 23 or h < 8
 
 
+# ---------- Web push (the installed personal page) ----------
+def vapid_keys():
+    """Push signing keys live in settings; made once by the engine itself, nobody handles them by hand."""
+    priv = setting("vapid_private")
+    if priv:
+        return priv, setting("vapid_public")
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives import serialization
+    k = ec.generate_private_key(ec.SECP256R1())
+    b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+    priv = b64(k.private_numbers().private_value.to_bytes(32, "big"))
+    pub = b64(k.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint))
+    setting("vapid_private", priv)
+    setting("vapid_public", pub)
+    return priv, pub
+
+
+def push_subs():
+    try:
+        rows = sb_get("push_subs", "select=id,signup_id,endpoint,p256dh,auth")
+    except Exception:
+        return {}
+    out = {}
+    for r in rows:
+        out.setdefault(r["signup_id"], []).append(r)
+    return out
+
+
+def send_push(rows, title, body, tag=None):
+    if not rows:
+        return
+    try:
+        from pywebpush import webpush, WebPushException
+    except ImportError:
+        print("pywebpush missing")
+        return
+    priv, _ = vapid_keys()
+    data = json.dumps({"title": title, "body": body[:300], "url": f"{SITE}/cabinet.html", "tag": tag})
+    for r in rows:
+        try:
+            webpush({"endpoint": r["endpoint"], "keys": {"p256dh": r["p256dh"], "auth": r["auth"]}}, data,
+                    vapid_private_key=priv, vapid_claims={"sub": f"mailto:{MAIL_FROM}"}, ttl=86400)
+        except WebPushException as e:
+            code = getattr(getattr(e, "response", None), "status_code", None)
+            if code in (404, 410):  # the device unsubscribed or the app was removed
+                requests.delete(f"{SB}/push_subs?id=eq.{r['id']}", headers=SBH, timeout=20)
+            else:
+                print("push failed", code)
+        except Exception as e:
+            print("push error", type(e).__name__)
+
+
 def instant_alerts():
     """After each collection run: tell subscribers about new stories right away, not only at 08:00.
     One message per subscriber per run; critical stories where they are the main subject, and stories
@@ -910,11 +997,12 @@ def instant_alerts():
     if not ms:
         return
     subs = {s["id"]: s for s in sb_get("signups", "status=eq.approved&suspended=is.false&select=id,telegram_chat_id,notify,recipients")}
+    pushes = push_subs()
     srcs = lambda g: {(m.get("articles") or {}).get("source") for m in g}
     for sid in {m["signup_id"] for m in ms}:
         s = subs.get(sid)
         mine = [m for m in ms if m["signup_id"] == sid]
-        if not s or not tg_chats(s):
+        if not s or not (tg_chats(s) or pushes.get(sid)):
             continue
         if (s.get("notify") or {}).get("instant") is False:  # turned off: only the morning digest
             off = [str(m["id"]) for m in mine if not m["alerted"]]
@@ -953,6 +1041,10 @@ def instant_alerts():
                + "\n\nԱնջատել այս ծանուցումները՝ /alerts off")
             for c in tg_chats(s):
                 tg(c, msg)
+            subject, g, why = (urgent + fresh)[0]
+            a = (g[0].get("articles") or {})
+            send_push(pushes.get(sid), ("Շտապ · " if why else "") + subject + (f" · ևս {len(lines) - 1} նյութ" if len(lines) > 1 else ""),
+                      a.get("title") or "Նոր հիշատակում", tag=f"alert-{sid}")
         if done:
             sb_patch("mentions", "id=in.(" + ",".join(str(m["id"]) for m in done) + ")", {"alerted": True})
 
@@ -1021,9 +1113,11 @@ def digest(force=False):
     if not force and setting("digest_sent") == today:
         return
     setting("digest_sent", today)
+    pushes = push_subs()
     for s in sb_get("signups", "status=eq.approved&suspended=is.false&select=id,telegram_chat_id,email,names,notify,recipients"):
         try:
             send_digest(s, hours=26, email=True)
+            send_push(pushes.get(s["id"]), "MamulAI · Առավոտյան ամփոփում", "Երեկվա հիշատակումները պատրաստ են։ Բացեք՝ մանրամասները տեսնելու համար։", tag="digest")
         except Exception as e:
             print("digest failed", s["id"], type(e).__name__)
 
