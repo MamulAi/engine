@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -q requests==2.32.3 feedparser==6.0.11
+      - run: pip install -q requests==2.32.3 feedparser==6.0.11 pywebpush==2.0.3
       - name: Run
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
