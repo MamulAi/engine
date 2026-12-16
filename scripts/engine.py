@@ -1112,22 +1112,32 @@ def send_email(to, subject, html_body, text_body, attachments=None):
     key = (os.environ.get("BREVO_API_KEY") or "").strip()  # a pasted secret often carries a trailing newline
     if not key or not to:
         return False
-    try:
-        r = requests.post("https://api.brevo.com/v3/smtp/email", timeout=30,
-                          headers={"api-key": key, "Content-Type": "application/json", "accept": "application/json"},
-                          json={"sender": {"name": "MamulAI", "email": MAIL_FROM}, "to": [{"email": to}],
-                                "subject": subject, "htmlContent": html_body, "textContent": text_body,
-                                "headers": {"List-Unsubscribe": f"<{SITE}/cabinet.html>"},
-                                **({"attachment": [{"name": n, "content": base64.b64encode(d).decode()} for n, d in attachments]}
-                                   if attachments else {})})
-        if not r.ok:
-            print("email error", r.status_code)
-        else:
+    payload = {"sender": {"name": "MamulAI", "email": MAIL_FROM}, "to": [{"email": to}],
+               "subject": subject, "htmlContent": html_body, "textContent": text_body,
+               "headers": {"List-Unsubscribe": f"<{SITE}/cabinet.html>"},
+               **({"attachment": [{"name": n, "content": base64.b64encode(d).decode()} for n, d in attachments]}
+                  if attachments else {})}
+    # up to 3 tries, but only when the email surely did not go out (no connection, rate limit, Brevo server error);
+    # a timeout may mean it was sent, so it is not retried and nobody gets the same email twice
+    for attempt in range(3):
+        try:
+            r = requests.post("https://api.brevo.com/v3/smtp/email", timeout=30, json=payload,
+                              headers={"api-key": key, "Content-Type": "application/json", "accept": "application/json"})
+        except requests.ConnectionError as e:
+            print("email retry", type(e).__name__)
+            time.sleep(5 * (attempt + 1))
+            continue
+        except (requests.RequestException, ValueError) as e:
+            print("email failed", type(e).__name__)
+            return False
+        if r.ok:
             count_email()
-        return r.ok
-    except (requests.RequestException, ValueError) as e:
-        print("email failed", type(e).__name__)
-        return False
+            return True
+        print("email error", r.status_code)
+        if r.status_code != 429 and r.status_code < 500:
+            return False
+        time.sleep(5 * (attempt + 1))
+    return False
 
 
 TONE_COLOR = {"pos": "#11804a", "neg": "#e0372b", "neu": "#2153e0"}
@@ -1164,18 +1174,41 @@ def email_digest(s, sections, date):
 
 # ---------- Morning digest ----------
 def digest(force=False):
-    """08:00 Yerevan, once a day (the bot worker and the cron fallback share the 'digest_sent' flag)."""
-    today = (datetime.now(timezone.utc) + timedelta(hours=4)).strftime("%Y-%m-%d")
+    """08:00 Yerevan, once a day. The bot worker and the cron fallback share these settings:
+    digest_done keeps who already got today's digest, so a run that stops halfway is finished by the next one;
+    digest_lock stops two runs at once; after 3 tries a failing subscriber is left for the admin."""
+    now = datetime.now(timezone.utc)
+    today = (now + timedelta(hours=4)).strftime("%Y-%m-%d")
     if not force and setting("digest_sent") == today:
         return
-    setting("digest_sent", today)
+    lock = setting("digest_lock") or ""
+    if not force and lock and now.timestamp() - float(lock) < 900:
+        return  # another run is sending right now
+    setting("digest_lock", now.timestamp())
+    d, _, n = (setting("digest_tries") or "").partition(":")
+    tries = int(n) + 1 if d == today and n.isdigit() else 1
+    setting("digest_tries", f"{today}:{tries}")
+    d, _, ids = (setting("digest_done") or "").partition(":")
+    done = set(ids.split(",")) - {""} if d == today and not force else set()
     pushes = push_subs()
-    for s in sb_get("signups", "status=eq.approved&suspended=is.false&select=id,telegram_chat_id,email,names,notify,recipients"):
+    failed = []
+    for s in sb_get("signups", "status=eq.approved&suspended=is.false&select=id,username,telegram_chat_id,email,names,notify,recipients"):
+        if str(s["id"]) in done:
+            continue
         try:
             send_digest(s, hours=26, email=True)
             send_push(pushes.get(s["id"]), "MamulAI · Առավոտյան ամփոփում", "Երեկվա հիշատակումները պատրաստ են։ Բացեք՝ մանրամասները տեսնելու համար։", tag="digest")
+            done.add(str(s["id"]))
+            setting("digest_done", f"{today}:{','.join(sorted(done))}")
         except Exception as e:
             print("digest failed", s["id"], type(e).__name__)
+            failed.append(s.get("username") or str(s["id"]))
+    if not failed or tries >= 3:
+        setting("digest_sent", today)
+        if failed:
+            tg(setting("admin_chat_id"), "<b>Ամփոփումը չհասավ</b>\n3 փորձից հետո այսօրվա ամփոփումը չուղարկվեց՝ " + ", ".join(failed) + "։")
+        setting("digest_lock", "0")
+    # otherwise the lock stays, so the next try comes about 15 minutes later
 
 
 def send_digest(s, hours=26, only_unsent=True, email=False, telegram=True, mark=True):
