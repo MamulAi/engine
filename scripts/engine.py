@@ -1445,6 +1445,34 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "weeklytest":
     weekly(only=2)
     sys.exit()
 
+# ---------- health watch: the collector and the bot watch each other ----------
+def watch(key, max_minutes, down_text, up_text):
+    """Tell the admin once when a heartbeat is older than max_minutes, and once again when it is back."""
+    beat = setting(key)
+    if not beat:
+        return
+    late = (time.time() - float(beat)) / 60 > max_minutes
+    state = setting(key + "_alert") or "up"
+    if late and state != "down":
+        setting(key + "_alert", "down")
+        tg(setting("admin_chat_id"), down_text)
+    elif not late and state == "down":
+        setting(key + "_alert", "up")
+        tg(setting("admin_chat_id"), up_text)
+
+
+def watch_bot():
+    watch("bot_alive", 20, "<b>Բոտը կանգնած է</b>\nԱվելի քան 20 րոպե բոտը չի աշխատում։ Բաժանորդների հրամանները և առավոտյան ամփոփումը կարող են ուշանալ։ "
+          "Ստուգեք GitHub Actions-ում «MamulAI bot» գործարկումը։",
+          "<b>Բոտը նորից աշխատում է</b>")
+
+
+def watch_collect():
+    watch("collect_ok", 90, "<b>Նյութերի հավաքումը կանգնած է</b>\nԱվելի քան 1.5 ժամ նոր նյութեր չեն հավաքվել։ "
+          "Ստուգեք GitHub Actions-ում «MamulAI engine» գործարկումը։",
+          "<b>Նյութերի հավաքումը նորից աշխատում է</b>")
+
+
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "collect"
     if mode == "collect":
@@ -1454,6 +1482,13 @@ if __name__ == "__main__":
             except Exception as e:  # keep the other steps running
                 code = getattr(getattr(e, "response", None), "status_code", "")
                 print(step.__name__, "failed:", type(e).__name__, code)
+            else:
+                if step is collect_articles:
+                    setting("collect_ok", time.time())
+        try:
+            watch_bot()
+        except Exception as e:
+            print("watch failed", type(e).__name__)
     elif mode == "digest":
         digest()
     elif mode == "weekly":
@@ -1470,8 +1505,13 @@ if __name__ == "__main__":
             bot_setup()
         except requests.RequestException:
             pass
+        beat = 0
         while time.time() < end:
             try:
+                if time.time() - beat > 300:
+                    setting("bot_alive", time.time())
+                    watch_collect()
+                    beat = time.time()
                 handle_updates(wait=50)
                 alert_new_signups()
                 activate_pending()
