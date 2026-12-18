@@ -392,7 +392,7 @@ def bot_setup():
     requests.post(f"{TG}/setMyDescription", timeout=20, json={"description":
         "MamulAI-ն ամեն օր ստուգում է հայկական մամուլը և Telegram ալիքները, գտնում ձեր կամ ձեր կազմակերպության անունը "
         "և ամեն առավոտ 08:00-ին ուղարկում ամփոփում։ Գրանցում՝ https://mamulai.github.io"})
-    requests.post(f"{TG}/setMyShortDescription", timeout=20, json={"short_description": "Մամուլի ամենօրյա մոնիթորինգ · mamulai.github.io"})
+    requests.post(f"{TG}/setMyShortDescription", timeout=20, json={"short_description": "Մամուլի ամենօրյա մոնիթորինգ · mamulai.am"})
 
 
 def admin_command(chat, text):
@@ -1493,6 +1493,42 @@ if __name__ == "__main__":
         digest()
     elif mode == "weekly":
         weekly()
+    elif mode == "geotest":  # Georgia pilot: read-only, nothing is written to the database
+        mem = {}
+        globals()["setting"] = lambda k, v=None: mem.get(k) if v is None else mem.__setitem__(k, v)
+        src = json.load(open(os.path.join(HERE, "sources_ge.json"), encoding="utf-8"))
+        since = NOW - timedelta(hours=24)
+        counts = {}
+
+        def take(kind, key, rows):
+            counts[(kind, key)] = len(rows)
+            return rows
+        rows = []
+        for site in src["sites"]:
+            f = find_feed(site)
+            try:
+                rows += take("site" + ("" if f else " (scrape)"), site, read_feed(site, f, since) if f else scrape_site(site, since))
+            except Exception as e:
+                print("site failed", site, type(e).__name__); counts[("site", site)] = -1
+        for ch in src["telegram"]:
+            rows += take("telegram", ch, read_telegram(ch, since))
+        for e in src["youtube"]:
+            rows += take("youtube", e, read_youtube(e, youtube_feed(e), since))
+        uniq = {r["url"]: r for r in rows}.values()
+        print("\n===== GEORGIA TEST: last 24h =====")
+        for (kind, key), n in sorted(counts.items(), key=lambda x: -x[1]):
+            print(f"{n:5}  {kind:15} {key}")
+        works = {k: sum(1 for (kk, _), n in counts.items() if kk.startswith(k) and n > 0) for k in ("site", "telegram", "youtube")}
+        total = {k: sum(1 for (kk, _) in counts if kk.startswith(k)) for k in ("site", "telegram", "youtube")}
+        print("working sources:", {k: f"{works[k]}/{total[k]}" for k in works}, "| items in 24h:", len(uniq))
+        geo = sum(1 for r in uniq if re.search("[\u10D0-\u10FF]", r["title"] + r["body"]))
+        print("items in Georgian script:", geo)
+        for q in ["კობახიძე", "ივანიშვილი", "ქართული ოცნება", "საქართველოს ბანკი", "თიბისი", "პარლამენტ"]:
+            print("items mentioning", q, ":", sum(1 for r in uniq if q in r["title"] + r["body"]))
+        hits = [r for r in uniq if "კობახიძე" in r["title"] + r["body"]][:3]
+        for r in hits:
+            res = ai_check({"name": "ირაკლი კობახიძე", "type": "person"}, r)
+            print("\nAI test:", r["url"], "\n ", r["title"][:120], "\n  ->", json.dumps(res, ensure_ascii=False))
     elif mode == "topicfill":
         topic_backfill()
     elif mode == "mailtest":  # email only, last 24h, nothing marked as sent
