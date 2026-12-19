@@ -1086,7 +1086,7 @@ def instant_alerts():
 
 
 # ---------- Email (Brevo) ----------
-MAIL_FROM = os.environ.get("MAIL_FROM", "santayour818@gmail.com")
+MAIL_FROM = os.environ.get("MAIL_FROM", "info@mamulai.am")
 SITE = "https://mamulai.am"
 
 
