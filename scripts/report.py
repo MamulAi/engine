@@ -143,7 +143,7 @@ def _change(cur, prev):
     return f"{'+' if d > 0 else ''}{d}%"
 
 
-def build_pdf(subscriber, period, names, site="https://mamulai.github.io"):
+def build_pdf(subscriber, period, names, site="https://mamulai.am"):
     """names: [{name, cur, prev, days:[(label,cur,prev)], tone:{pos,neu,neg}, sources:[(name,n)],
     stories:[(tone, title, url, n_sources, summary)]}] -> PDF bytes."""
     buf = io.BytesIO()
@@ -199,7 +199,7 @@ def build_pdf(subscriber, period, names, site="https://mamulai.github.io"):
     def footer(canvas, d):
         canvas.setFont("DV", 7.5)
         canvas.setFillColor(colors.HexColor(INK2))
-        canvas.drawString(16 * mm, 8 * mm, "MamulAI · mamulai.github.io")
+        canvas.drawString(16 * mm, 8 * mm, "MamulAI · mamulai.am")
         canvas.drawRightString(A4[0] - 16 * mm, 8 * mm, str(d.page))
 
     doc.build(flow, onFirstPage=footer, onLaterPages=footer)

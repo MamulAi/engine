@@ -16,7 +16,7 @@ SBH = {"apikey": os.environ["SUPABASE_SECRET_KEY"], "Authorization": "Bearer " +
 TG = "https://api.telegram.org/bot" + os.environ["TELEGRAM_BOT_TOKEN"]
 AI_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 MODEL = os.environ.get("AI_MODEL") or "claude-haiku-4-5"
-UA = {"User-Agent": "MamulAI-monitor/1.0 (+https://mamulai.github.io)"}
+UA = {"User-Agent": "MamulAI-monitor/1.0 (+https://mamulai.am)"}
 HERE = os.path.dirname(os.path.abspath(__file__))
 NOW = datetime.now(timezone.utc)
 SENT = {"pos": "Դրական", "neg": "Քննադատական", "neu": "Չեզոք"}
@@ -118,9 +118,9 @@ def handle_updates(wait=0):
                     tg(chat, "Telegram-ը կապված է Ձեր MamulAI հաշվին։ " + note + "\n\n" + HELP)
                     tg(admin, f"Հայտ #{rows[0]['id']}՝ բաժանորդը միացրեց Telegram-ը։")
                 else:
-                    tg(chat, "Կոդը չգտնվեց։ Գրանցվեք https://mamulai.github.io կայքում։")
+                    tg(chat, "Կոդը չգտնվեց։ Գրանցվեք https://mamulai.am կայքում։")
             else:
-                tg(chat, "Բարի գալուստ MamulAI։ Գրանցվեք https://mamulai.github.io կայքում, և ամեն առավոտ կստանաք մամուլի ամփոփումը։")
+                tg(chat, "Բարի գալուստ MamulAI։ Գրանցվեք https://mamulai.am կայքում, և ամեն առավոտ կստանաք մամուլի ամփոփումը։")
         elif admin and str(chat) == str(admin) and text.startswith(("/approve", "/reject", "/pending")):
             admin_command(chat, text)
         else:
@@ -178,7 +178,7 @@ def recipient_command(chat, text):
 
 HELP = ("Հրամաններ.\n/status՝ Ձեր մոնիթորինգը և այսօրվա հիշատակումները\n/today՝ ամփոփումը հիմա\n"
         "/names՝ Ձեր անունները և դրանց փոփոխումը\n/alerts՝ նոր հիշատակումների ծանուցումներ\n/contact՝ հաղորդագրություն MamulAI-ին\n"
-        "/stop՝ դադարեցնել Telegram ծանուցումները\n/help՝ օգնություն\n\nԱմփոփումը գալիս է ամեն առավոտ 08:00-ին։ Կայք՝ https://mamulai.github.io")
+        "/stop՝ դադարեցնել Telegram ծանուցումները\n/help՝ օգնություն\n\nԱմփոփումը գալիս է ամեն առավոտ 08:00-ին։ Կայք՝ https://mamulai.am")
 NAMES_HELP = ("Փոփոխելու համար.\n"
               "/add Անուն Ազգանուն, պաշտոն՝ ավելացնել անձ\n"
               "/addorg Անվանում, ոլորտ՝ ավելացնել կազմակերպություն\n"
@@ -303,7 +303,7 @@ def activate_pending():
            + ("" if s["telegram_chat_id"] else " Բաժանորդը դեռ չի միացրել Telegram-ը։"))
         tg(s["telegram_chat_id"], "Ձեր MamulAI մոնիթորինգն ակտիվացված է։ Ահա վերջին 36 ժամվա ամփոփումը։\n"
            "Այսուհետ նոր նյութերը կուղարկենք հայտնաբերելուն պես (օրական մի քանի անգամ), իսկ ամբողջ օրվա ամփոփումը՝ ամեն առավոտ 08:00-ին։\n"
-           "Բոլոր նյութերը՝ https://mamulai.github.io/cabinet.html")
+           "Բոլոր նյութերը՝ https://mamulai.am/cabinet.html")
         send_digest(s, hours=36, email=True)
 
 
@@ -312,7 +312,7 @@ def user_command(chat, text):
     if not rows and recipient_command(chat, text):
         return
     if text.startswith("/help") or not rows:
-        return tg(chat, HELP if rows else "Ձեր Telegram-ը կապված չէ MamulAI հաշվի։ Գրանցվեք https://mamulai.github.io կայքում և հայտից հետո սեղմեք «Բացել @MamulAI_bot»։")
+        return tg(chat, HELP if rows else "Ձեր Telegram-ը կապված չէ MamulAI հաշվի։ Գրանցվեք https://mamulai.am կայքում և հայտից հետո սեղմեք «Բացել @MamulAI_bot»։")
     s = rows[-1]
     s.setdefault("username", "")
     if text.startswith(("/ej", "/page")) or text in ("Իմ էջը", "իմ էջը"):
@@ -391,7 +391,7 @@ def bot_setup():
         print("vapid keys", type(e).__name__)
     requests.post(f"{TG}/setMyDescription", timeout=20, json={"description":
         "MamulAI-ն ամեն օր ստուգում է հայկական մամուլը և Telegram ալիքները, գտնում Ձեր կամ Ձեր կազմակերպության անունը "
-        "և ամեն առավոտ 08:00-ին ուղարկում ամփոփում։ Գրանցում՝ https://mamulai.github.io"})
+        "և ամեն առավոտ 08:00-ին ուղարկում ամփոփում։ Գրանցում՝ https://mamulai.am"})
     requests.post(f"{TG}/setMyShortDescription", timeout=20, json={"short_description": "Մամուլի ամենօրյա մոնիթորինգ · mamulai.am"})
 
 
@@ -1073,7 +1073,7 @@ def instant_alerts():
         if lines:
             head = "<b>MamulAI · Նոր հիշատակում</b>" if len(lines) == 1 else f"<b>MamulAI · {len(lines)} նոր հիշատակում</b>"
             msg = (head + "\n\n" + "\n\n".join(lines[:10])
-               + (f"\n\n…և ևս {len(lines) - 10}՝ https://mamulai.github.io/cabinet.html" if len(lines) > 10 else "")
+               + (f"\n\n…և ևս {len(lines) - 10}՝ https://mamulai.am/cabinet.html" if len(lines) > 10 else "")
                + "\n\nԱնջատել այս ծանուցումները՝ /alerts off")
             for c in tg_chats(s):
                 tg(c, msg)
@@ -1087,7 +1087,7 @@ def instant_alerts():
 
 # ---------- Email (Brevo) ----------
 MAIL_FROM = os.environ.get("MAIL_FROM", "santayour818@gmail.com")
-SITE = "https://mamulai.github.io"
+SITE = "https://mamulai.am"
 
 
 EMAIL_WARN = 250  # Brevo free plan: 300 emails a day
@@ -1328,7 +1328,7 @@ def weekly(only=None):
                 m, a = g[0], g[0].get("articles") or {}
                 lines.append(f"• [{SENT.get(m['sentiment'], '—')}] <a href=\"{html.escape(a.get('url', ''))}\">{html.escape((a.get('title') or '')[:140])}</a>"
                              + (f" <i>{len(g)} աղբյուր</i>" if len(g) > 1 else ""))
-        lines.append("\nԲոլոր նյութերը՝ https://mamulai.github.io/cabinet.html")
+        lines.append("\nԲոլոր նյութերը՝ https://mamulai.am/cabinet.html")
         period = f"{start}–{(now + timedelta(hours=4)).strftime('%d.%m.%Y')}"
         try:
             from report import build_pdf
@@ -1366,12 +1366,12 @@ def silent_sources():
     if dead:
         tg(setting("admin_chat_id"), f"<b>Աղբյուրներ առանց նյութի 24 ժամում՝ {len(dead)} / {len(names)}</b>\n"
            + "\n".join("• " + html.escape(src_name(d)) for d in dead[:40])
-           + "\n\nՄանրամասն՝ https://mamulai.github.io/admin.html → Աղբյուրներ")
+           + "\n\nՄանրամասն՝ https://mamulai.am/admin.html → Աղբյուրներ")
 
 
 # ---------- Trial / payment deadline ----------
 GRACE_DAYS = 3
-PAY_HELP = "Վճարման մանրամասները՝ https://mamulai.github.io/cabinet.html → Կարգավորումներ → Վճարում, կամ գրեք /contact"
+PAY_HELP = "Վճարման մանրամասները՝ https://mamulai.am/cabinet.html → Կարգավորումներ → Վճարում, կամ գրեք /contact"
 _access_at = [0.0]
 
 
