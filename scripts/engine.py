@@ -115,7 +115,7 @@ def handle_updates(wait=0):
                 if rows:
                     sb_patch("signups", f"id=eq.{rows[0]['id']}", {"telegram_chat_id": chat})
                     note = "Մոնիթորինգն ակտիվ է։" if rows[0]["status"] == "approved" else "Հայտը ստուգվում է. հաստատելուց անմիջապես հետո կստանաք վերջին 36 ժամվա ամփոփումը։"
-                    tg(chat, "Telegram-ը կապված է ձեր MamulAI հաշվին։ " + note + "\n\n" + HELP)
+                    tg(chat, "Telegram-ը կապված է Ձեր MamulAI հաշվին։ " + note + "\n\n" + HELP)
                     tg(admin, f"Հայտ #{rows[0]['id']}՝ բաժանորդը միացրեց Telegram-ը։")
                 else:
                     tg(chat, "Կոդը չգտնվեց։ Գրանցվեք https://mamulai.github.io կայքում։")
@@ -176,8 +176,8 @@ def recipient_command(chat, text):
     return True
 
 
-HELP = ("Հրամաններ.\n/status՝ ձեր մոնիթորինգը և այսօրվա հիշատակումները\n/today՝ ամփոփումը հիմա\n"
-        "/names՝ ձեր անունները և դրանց փոփոխումը\n/alerts՝ նոր հիշատակումների ծանուցումներ\n/contact՝ հաղորդագրություն MamulAI-ին\n"
+HELP = ("Հրամաններ.\n/status՝ Ձեր մոնիթորինգը և այսօրվա հիշատակումները\n/today՝ ամփոփումը հիմա\n"
+        "/names՝ Ձեր անունները և դրանց փոփոխումը\n/alerts՝ նոր հիշատակումների ծանուցումներ\n/contact՝ հաղորդագրություն MamulAI-ին\n"
         "/stop՝ դադարեցնել Telegram ծանուցումները\n/help՝ օգնություն\n\nԱմփոփումը գալիս է ամեն առավոտ 08:00-ին։ Կայք՝ https://mamulai.github.io")
 NAMES_HELP = ("Փոփոխելու համար.\n"
               "/add Անուն Ազգանուն, պաշտոն՝ ավելացնել անձ\n"
@@ -358,7 +358,7 @@ def user_command(chat, text):
             cur = (s.get("notify") or {}).get("instant") is not False
             return tg(chat, f"Նոր հիշատակումների ծանուցումները {'միացված' if cur else 'անջատված'} են։\n"
                       "Նոր նյութը գալիս է հայտնաբերվելուց անմիջապես հետո (օրական մի քանի անգամ, բացի 23:00–08:00)։ "
-                      "Քննադատական նյութերը, որտեղ դուք հիմնական թեման եք, և 5+ աղբյուրում տարածվողները նշվում են որպես շտապ։ "
+                      "Քննադատական նյութերը, որտեղ Դուք հիմնական թեման եք, և 5+ աղբյուրում տարածվողները նշվում են որպես շտապ։ "
                       "Առավոտյան 08:00-ի ամփոփումը գալիս է ամեն դեպքում։\n/alerts on՝ միացնել, /alerts off՝ անջատել")
         sb_patch("signups", f"id=eq.{s['id']}", {"notify": {**(s.get("notify") or {}), "instant": on}})
         return tg(chat, "Նոր հիշատակումների ծանուցումները միացված են։" if on else "Ծանուցումները անջատված են։ Կստանաք միայն առավոտյան 08:00-ի ամփոփումը։")
@@ -390,7 +390,7 @@ def bot_setup():
     except Exception as e:
         print("vapid keys", type(e).__name__)
     requests.post(f"{TG}/setMyDescription", timeout=20, json={"description":
-        "MamulAI-ն ամեն օր ստուգում է հայկական մամուլը և Telegram ալիքները, գտնում ձեր կամ ձեր կազմակերպության անունը "
+        "MamulAI-ն ամեն օր ստուգում է հայկական մամուլը և Telegram ալիքները, գտնում Ձեր կամ Ձեր կազմակերպության անունը "
         "և ամեն առավոտ 08:00-ին ուղարկում ամփոփում։ Գրանցում՝ https://mamulai.github.io"})
     requests.post(f"{TG}/setMyShortDescription", timeout=20, json={"short_description": "Մամուլի ամենօրյա մոնիթորինգ · mamulai.am"})
 
@@ -1260,7 +1260,7 @@ def send_digest(s, hours=26, only_unsent=True, email=False, telegram=True, mark=
         total = sum(len(sec[2]) for sec in sections[1 if decl else 0:])
         body, text = email_digest(s, sections, date)
         for to in mail_to(s):
-            send_email(to, f"MamulAI · {date} · " + (f"{total} նյութ ձեր մասին" if total else "նոր հիշատակում չկա"), body, text)
+            send_email(to, f"MamulAI · {date} · " + (f"{total} նյութ Ձեր մասին" if total else "նոր հիշատակում չկա"), body, text)
     if ms and mark:
         sb_patch("mentions", "id=in.(" + ",".join(str(m["id"]) for m in ms) + ")", {"sent": True, "alerted": True})
 
