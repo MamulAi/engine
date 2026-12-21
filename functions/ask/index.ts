@@ -98,7 +98,7 @@ Deno.serve(async (req) => {
   const ai = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({ model: MODEL, max_tokens: 450, system: SYSTEM, messages: [...history, { role: "user", content: q }] }),
+    body: JSON.stringify({ model: MODEL, max_tokens: 1000, system: SYSTEM, messages: [...history, { role: "user", content: q }] }),
   });
   if (!ai.ok) return new Response(JSON.stringify({ error: "ai_failed" }), { status: 502, headers: H });
   const data = await ai.json();
