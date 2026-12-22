@@ -1650,6 +1650,39 @@ if __name__ == "__main__":
             for r in sample:
                 print("            -", r["title"][:110])
         print("working:", sum(1 for r in res if isinstance(r[1], int) and r[1] > 0), "/", len(res), "| kept:", sum(r[2] for r in res))
+    elif mode == "sitetest":  # read-only: alternative ways to reach the sites that fail from GitHub
+        T = {
+         "lragir.am": (["https://www.lragir.am/", "https://lragir.am/", "https://www.lragir.am/feed/", "https://lragir.am/rss"], ["lragir", "lragiram", "lragir_am"]),
+         "mediamax.am": (["https://mediamax.am/am/", "https://mediamax.am/am/rss/", "https://mediamax.am/rss/", "https://mediamax.am/am/news/"], ["mediamaxam", "mediamax_am", "mediamaxnews", "MediamaxArmenia"]),
+         "yerevan.today": (["https://yerevan.today/", "https://yerevan.today/feed/", "https://www.yerevan.today/all/"], []),
+         "galatv.am": (["https://www.galatv.am/", "https://galatv.am/", "https://www.galatv.am/feed/"], ["galatv", "galatvam", "galatv_am"]),
+         "fip.am": (["https://fip.am/", "https://fip.am/feed/", "https://www.fip.am/"], ["fipam", "fip_am", "fipnews"]),
+         "media.am": (["https://media.am/hy/", "https://media.am/hy/feed/", "https://media.am/feed/"], ["mediaam", "media_am", "mediaamhy"]),
+         "parliament.am": (["https://www.parliament.am/news.php?lang=arm", "https://www.parliament.am/hy/news", "https://parliament.am/hy/news", "https://www.parliament.am/", "https://parliament.am/"], ["parliamentarmenia", "parliament_am", "NAofRA", "armparliament"]),
+         "src.am": (["https://www.src.am/am/news", "https://www.src.am/hy/news", "https://src.am/hy/news", "https://www.src.am/", "https://src.am/"], ["src_am", "srcarmenia", "SRCArmenia", "petekamutner"]),
+         "cba.am": (["https://www.cba.am/am/SitePages/pressreleases.aspx", "https://www.cba.am/hy/news", "https://www.cba.am/", "https://cba.am/"], ["centralbankofarmenia", "cbarmenia", "CBA_Armenia", "cba_am"]),
+         "anticorruption.am": (["https://anticorruption.am/hy/news", "https://www.anticorruption.am/hy/news", "https://anticorruption.am/"], ["anticorruptionam", "CPC_Armenia", "cpcarmenia", "hakakorupcion"]),
+         "vcs.am": (["https://vcs.am/am/news", "https://www.vcs.am/am/news", "https://vcs.am/"], ["vcs_am", "vcsarmenia", "VCSArmenia", "qnnchakan"]),
+        }
+        print("\n===== SITE TEST =====")
+        for site, (urls, chans) in T.items():
+            print("##", site)
+            for u in urls:
+                try:  # our normal, honest user agent only: a site that blocks us stays blocked
+                    r = requests.get(u, headers=UA, timeout=20, allow_redirects=True)
+                    ents = len(feedparser.parse(r.content).entries) if r.ok else 0
+                    links = len(re.findall(r"<a\s", r.text)) if r.ok else 0
+                    print(f"   {r.status_code} entries={ents:3} links={links:4} final={r.url[:90]}  <- {u}")
+                except requests.RequestException as e:
+                    print(f"   ERR {type(e).__name__}  <- {u}")
+            for c in chans:
+                try:
+                    r = requests.get(f"https://t.me/s/{c}", headers=UA, timeout=20)
+                    posts = r.text.count('class="tgme_widget_message ')
+                    title = re.search(r'<meta property="og:title" content="([^"]*)"', r.text)
+                    print(f"   tg @{c:22} posts={posts:3} title={title.group(1)[:60] if title else '-'}")
+                except requests.RequestException as e:
+                    print(f"   tg @{c} ERR {type(e).__name__}")
     elif mode == "topicfill":
         topic_backfill()
     elif mode == "mailtest":  # email only, last 24h, nothing marked as sent
