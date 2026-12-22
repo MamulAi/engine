@@ -185,24 +185,6 @@
    "feed": "https://lenta.ru/rss/news"
   },
   {
-   "name": "Газета.ру",
-   "url": "https://www.gazeta.ru",
-   "lang": "ru",
-   "feed": "https://www.gazeta.ru/export/rss/lenta.xml"
-  },
-  {
-   "name": "Московский комсомолец",
-   "url": "https://www.mk.ru",
-   "lang": "ru",
-   "feed": "https://www.mk.ru/rss/index.xml"
-  },
-  {
-   "name": "Комсомольская правда",
-   "url": "https://www.kp.ru",
-   "lang": "ru",
-   "feed": "https://www.kp.ru/rss/allsections.xml"
-  },
-  {
    "name": "Аргументы и факты",
    "url": "https://aif.ru",
    "lang": "ru",
