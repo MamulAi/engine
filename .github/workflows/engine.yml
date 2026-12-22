@@ -1,7 +1,7 @@
 name: MamulAI engine
 on:
   schedule:
-    - cron: "*/30 * * * *"   # collect every 30 minutes
+    - cron: "41 */2 * * *"   # backup only: Supabase pg_cron starts collection every 30 minutes (migration 021)
     - cron: "0 4 * * *"      # digest 08:00 Yerevan
   workflow_dispatch:
     inputs:
