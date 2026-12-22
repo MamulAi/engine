@@ -617,6 +617,51 @@ def read_feed(site, feed, since):
     return out
 
 
+# ---------- Russian and international media ----------
+# General feeds of big outlets are filtered: only items that mention Armenia are kept, then the full text is read.
+ARM = re.compile(r"армян|армени|ереван|пашинян|карабах|сюник|гюмри|арцах|кочарян|саргсян|"
+                 r"armenia|yerevan|pashinyan|karabakh|syunik|gyumri|artsakh|kocharyan|sargsyan|south caucasus|"
+                 r"южн\w* кавказ|закавказ", re.I)
+
+
+def read_foreign(f, since, test=False):
+    site = f["url"]
+    feed = f.get("feed") or find_feed(site)
+    if not feed:
+        print("foreign: no feed", site)
+        return [] if not test else ([], 0)
+    try:
+        r = requests.get(feed, headers={**UA, "User-Agent": "Mozilla/5.0 (compatible; MamulAI-monitor/1.0; +https://mamulai.am)"}, timeout=20)
+        entries = feedparser.parse(r.content).entries
+    except requests.RequestException as e:
+        print("foreign failed:", site, type(e).__name__)
+        return [] if not test else ([], -1)
+    out = []
+    for e in entries[:150]:
+        t = e.get("published_parsed") or e.get("updated_parsed")
+        pub = datetime(*t[:6], tzinfo=timezone.utc) if t else NOW
+        title, body = clean(e.get("title")), clean(e.get("summary") or e.get("description"))
+        if pub < since or not e.get("link") or (f.get("filter", True) and not ARM.search(title + " " + body)):
+            continue
+        out.append({"url": e.link[:600], "source": site, "title": title[:500], "body": body[:4000], "published_at": pub.isoformat()})
+    if test:
+        return out, len(entries)
+    if out:  # full text for the new ones, so names deep in the article are found too
+        try:
+            known = {a["url"] for a in sb_get("articles", f"source=eq.{requests.utils.quote(site, safe='')}"
+                                                           f"&fetched_at=gte.{(NOW - timedelta(days=3)).isoformat()}&select=url&limit=3000")}
+        except requests.RequestException:
+            known = set()
+        fresh = [a for a in out if a["url"] not in known][:15]
+        for a in fresh:
+            full = _article(a["url"], a["title"])
+            if full and len(full["body"]) > len(a["body"]):
+                a["body"] = full["body"]
+        out = fresh
+    print("foreign:", site, len(entries), "items,", len(out), "kept")
+    return out
+
+
 # ---------- Google News search per monitored name ----------
 GN_LANG = {"hy": "hl=hy&gl=AM&ceid=AM:hy", "ru": "hl=ru&gl=RU&ceid=RU:ru", "en": "hl=en-US&gl=US&ceid=US:en"}
 
@@ -740,7 +785,8 @@ def collect_articles():
     jobs += [(read_telegram, (ch, since)) for ch in src.get("telegram", [])]
     yt = {e: youtube_feed(e) for e in src.get("youtube", [])}
     jobs += [(read_youtube, (e, f, since)) for e, f in yt.items()]
-    own = {re.sub(r"^(https?://)?(www\.)?", "", x).split("/")[0] for x in src["sites"]}
+    jobs += [(read_foreign, (f, since)) for f in src.get("foreign", [])]
+    own = {re.sub(r"^(https?://)?(www\.)?", "", x).split("/")[0] for x in src["sites"] + [f["url"] for f in src.get("foreign", [])]}
     try:
         qs = gnews_queries()
     except Exception as e:
@@ -752,7 +798,7 @@ def collect_articles():
         try:
             return job[0](*job[1])
         except Exception as e:
-            print("source failed:", job[1][0], type(e).__name__)
+            print("source failed:", str(job[1][0])[:80], type(e).__name__)
             return []
     with ThreadPoolExecutor(5) as ex:
         rows = [row for part in ex.map(run, jobs) for row in part]
@@ -981,6 +1027,9 @@ def stories(ms):
 _YT = None
 
 
+_FN = None
+
+
 def src_name(u):
     """Readable source name for messages: news.am, t.me/channel, YouTube · H1 NEWS, google-found site."""
     global _YT
@@ -997,6 +1046,14 @@ def src_name(u):
         return u[5:]
     if u.startswith("t.me/"):
         return u
+    global _FN
+    if _FN is None:
+        try:
+            _FN = {f["url"]: f["name"] for f in json.load(open(os.path.join(HERE, "sources.json"), encoding="utf-8")).get("foreign", [])}
+        except Exception:
+            _FN = {}
+    if u in _FN:
+        return _FN[u]
     return re.sub(r"^(https?://)?(www\.)?", "", u).split("/")[0]
 
 
@@ -1577,6 +1634,22 @@ if __name__ == "__main__":
         for r in hits:
             res = ai_check({"name": "ირაკლი კობახიძე", "type": "person"}, r)
             print("\nAI test:", r["url"], "\n ", r["title"][:120], "\n  ->", json.dumps(res, ensure_ascii=False))
+    elif mode == "feedtest":  # read-only: how many items each Russian/international feed gives and keeps
+        src = json.load(open(os.path.join(HERE, "sources.json"), encoding="utf-8"))
+        since = NOW - timedelta(hours=36)
+        res = []
+        for f in src.get("foreign", []):
+            try:
+                rows, n = read_foreign(f, since, test=True)
+            except Exception as e:
+                rows, n = [], f"err {type(e).__name__}"
+            res.append((f["url"], n, len(rows), rows[:2]))
+        print("\n===== FOREIGN FEEDS: items in feed / kept (Armenia-related, 36h) =====")
+        for url, n, k, sample in res:
+            print(f"{str(n):>8} {k:4}  {url}")
+            for r in sample:
+                print("            -", r["title"][:110])
+        print("working:", sum(1 for r in res if isinstance(r[1], int) and r[1] > 0), "/", len(res), "| kept:", sum(r[2] for r in res))
     elif mode == "topicfill":
         topic_backfill()
     elif mode == "mailtest":  # email only, last 24h, nothing marked as sent

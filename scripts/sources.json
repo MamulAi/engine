@@ -128,5 +128,229 @@
   "UC-PehSe6V1pJ2ZsDgEIGSUQ": "Hetq",
   "UCIpfnC5CGYcAIuvf-u3PbgQ": "PanArmenian",
   "UCBXMnwZArTyg46gm6p9xGfw": "ATV"
- }
+ },
+ "foreign": [
+  {
+   "name": "ТАСС",
+   "url": "https://tass.ru",
+   "lang": "ru",
+   "feed": "https://tass.ru/rss/v2.xml"
+  },
+  {
+   "name": "РИА Новости",
+   "url": "https://ria.ru",
+   "lang": "ru",
+   "feed": "https://ria.ru/export/rss2/archive/index.xml"
+  },
+  {
+   "name": "Интерфакс",
+   "url": "https://www.interfax.ru",
+   "lang": "ru",
+   "feed": "https://www.interfax.ru/rss.asp"
+  },
+  {
+   "name": "Коммерсантъ",
+   "url": "https://www.kommersant.ru",
+   "lang": "ru",
+   "feed": "https://www.kommersant.ru/RSS/news.xml"
+  },
+  {
+   "name": "РБК",
+   "url": "https://www.rbc.ru",
+   "lang": "ru",
+   "feed": "https://rssexport.rbc.ru/rbcnews/news/30/full.rss"
+  },
+  {
+   "name": "Ведомости",
+   "url": "https://www.vedomosti.ru",
+   "lang": "ru",
+   "feed": "https://www.vedomosti.ru/rss/news.xml"
+  },
+  {
+   "name": "Известия",
+   "url": "https://iz.ru",
+   "lang": "ru",
+   "feed": "https://iz.ru/xml/rss/all.xml"
+  },
+  {
+   "name": "Российская газета",
+   "url": "https://rg.ru",
+   "lang": "ru",
+   "feed": "https://rg.ru/xml/index.xml"
+  },
+  {
+   "name": "Лента.ру",
+   "url": "https://lenta.ru",
+   "lang": "ru",
+   "feed": "https://lenta.ru/rss/news"
+  },
+  {
+   "name": "Газета.ру",
+   "url": "https://www.gazeta.ru",
+   "lang": "ru",
+   "feed": "https://www.gazeta.ru/export/rss/lenta.xml"
+  },
+  {
+   "name": "Московский комсомолец",
+   "url": "https://www.mk.ru",
+   "lang": "ru",
+   "feed": "https://www.mk.ru/rss/index.xml"
+  },
+  {
+   "name": "Комсомольская правда",
+   "url": "https://www.kp.ru",
+   "lang": "ru",
+   "feed": "https://www.kp.ru/rss/allsections.xml"
+  },
+  {
+   "name": "Аргументы и факты",
+   "url": "https://aif.ru",
+   "lang": "ru",
+   "feed": "https://aif.ru/rss/news.php"
+  },
+  {
+   "name": "RT на русском",
+   "url": "https://russian.rt.com",
+   "lang": "ru",
+   "feed": "https://russian.rt.com/rss"
+  },
+  {
+   "name": "Взгляд",
+   "url": "https://vz.ru",
+   "lang": "ru",
+   "feed": "https://vz.ru/rss.xml"
+  },
+  {
+   "name": "Независимая газета",
+   "url": "https://www.ng.ru",
+   "lang": "ru",
+   "feed": "https://www.ng.ru/rss/"
+  },
+  {
+   "name": "Regnum",
+   "url": "https://regnum.ru",
+   "lang": "ru",
+   "feed": "https://regnum.ru/rss"
+  },
+  {
+   "name": "EADaily",
+   "url": "https://eadaily.com",
+   "lang": "ru",
+   "feed": "https://eadaily.com/ru/rss/index.xml"
+  },
+  {
+   "name": "Кавказский узел",
+   "url": "https://www.kavkaz-uzel.eu",
+   "lang": "ru",
+   "feed": "https://www.kavkaz-uzel.eu/articles.rss"
+  },
+  {
+   "name": "Meduza",
+   "url": "https://meduza.io",
+   "lang": "ru",
+   "feed": "https://meduza.io/rss/all"
+  },
+  {
+   "name": "BBC News Русская служба",
+   "url": "https://www.bbc.com/russian",
+   "lang": "ru",
+   "feed": "https://feeds.bbci.co.uk/russian/rss.xml"
+  },
+  {
+   "name": "DW на русском",
+   "url": "https://www.dw.com/ru",
+   "lang": "ru",
+   "feed": "https://rss.dw.com/rdf/rss-ru-all"
+  },
+  {
+   "name": "BBC News",
+   "url": "https://www.bbc.com/news",
+   "lang": "en",
+   "feed": "https://feeds.bbci.co.uk/news/world/rss.xml"
+  },
+  {
+   "name": "The Guardian",
+   "url": "https://www.theguardian.com",
+   "lang": "en",
+   "feed": "https://www.theguardian.com/world/armenia/rss",
+   "filter": false
+  },
+  {
+   "name": "The New York Times",
+   "url": "https://www.nytimes.com",
+   "lang": "en",
+   "feed": "https://rss.nytimes.com/services/xml/rss/nyt/World.xml"
+  },
+  {
+   "name": "The Washington Post",
+   "url": "https://www.washingtonpost.com",
+   "lang": "en",
+   "feed": "https://feeds.washingtonpost.com/rss/world"
+  },
+  {
+   "name": "CNN",
+   "url": "https://edition.cnn.com",
+   "lang": "en",
+   "feed": "http://rss.cnn.com/rss/edition_world.rss"
+  },
+  {
+   "name": "Al Jazeera",
+   "url": "https://www.aljazeera.com",
+   "lang": "en",
+   "feed": "https://www.aljazeera.com/xml/rss/all.xml"
+  },
+  {
+   "name": "DW",
+   "url": "https://www.dw.com/en",
+   "lang": "en",
+   "feed": "https://rss.dw.com/rdf/rss-en-all"
+  },
+  {
+   "name": "France 24",
+   "url": "https://www.france24.com",
+   "lang": "en",
+   "feed": "https://www.france24.com/en/rss"
+  },
+  {
+   "name": "Euronews",
+   "url": "https://www.euronews.com",
+   "lang": "en",
+   "feed": "https://www.euronews.com/rss"
+  },
+  {
+   "name": "Politico Europe",
+   "url": "https://www.politico.eu",
+   "lang": "en",
+   "feed": "https://www.politico.eu/feed/"
+  },
+  {
+   "name": "Foreign Policy",
+   "url": "https://foreignpolicy.com",
+   "lang": "en",
+   "feed": "https://foreignpolicy.com/feed/"
+  },
+  {
+   "name": "NPR",
+   "url": "https://www.npr.org",
+   "lang": "en",
+   "feed": "https://feeds.npr.org/1004/rss.xml"
+  },
+  {
+   "name": "Eurasianet",
+   "url": "https://eurasianet.org",
+   "lang": "en"
+  },
+  {
+   "name": "OC Media",
+   "url": "https://oc-media.org",
+   "lang": "en",
+   "feed": "https://oc-media.org/feed/"
+  },
+  {
+   "name": "JAMnews",
+   "url": "https://jam-news.net",
+   "lang": "en",
+   "feed": "https://jam-news.net/feed/"
+  }
+ ]
 }
