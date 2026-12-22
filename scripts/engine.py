@@ -52,22 +52,60 @@ def setting(key, value=None):
 
 
 # ---------- Telegram ----------
+def tg_split(text, size=3900):
+    """Split on line breaks so an HTML tag or link is never cut in half (Telegram rejects broken HTML)."""
+    lines = []
+    for line in text.split("\n"):
+        if len(line) > size:  # a single huge line: keep it as plain-text pieces
+            plain = re.sub(r"<[^>]+>", "", line)
+            lines += [plain[i:i + size] for i in range(0, len(plain), size)]
+        else:
+            lines.append(line)
+    out, cur = [], ""
+    for line in lines:
+        if cur and len(cur) + 1 + len(line) > size:
+            out.append(cur)
+            cur = line
+        else:
+            cur = f"{cur}\n{line}" if cur else line
+    if cur:
+        out.append(cur)
+    return out or [""]
+
+
 def tg(chat_id, text, buttons=None):
+    """Send a message; returns True only when every part was delivered."""
     if not chat_id:
-        return
-    chunks = [text[i:i + 3900] for i in range(0, len(text), 3900)]
+        return False
+    chunks = tg_split(text)
+    ok_all = True
     for k, chunk in enumerate(chunks):
+        sent, plain = False, False
         for attempt in range(3):
             try:
-                r = requests.post(f"{TG}/sendMessage", timeout=30, json={
-                    "chat_id": chat_id, "text": chunk, "parse_mode": "HTML", "disable_web_page_preview": True,
-                    **({"reply_markup": {"inline_keyboard": buttons}} if buttons and k == len(chunks) - 1 else {})})
+                body = {"chat_id": chat_id, "text": re.sub(r"<[^>]+>", "", html.unescape(chunk)) if plain else chunk,
+                        "disable_web_page_preview": True,
+                        **({} if plain else {"parse_mode": "HTML"}),
+                        **({"reply_markup": {"inline_keyboard": buttons}} if buttons and k == len(chunks) - 1 else {})}
+                r = requests.post(f"{TG}/sendMessage", timeout=30, json=body)
                 if r.ok:
+                    sent = True
                     break
-                print("telegram error", r.status_code)
+                desc = ""
+                try:
+                    desc = (r.json().get("description") or "")[:160]
+                except ValueError:
+                    pass
+                print("telegram error", r.status_code, desc)
+                if r.status_code == 400 and "parse" in desc.lower():
+                    plain = True  # broken formatting: send the same text without HTML instead of losing it
+                elif r.status_code in (400, 403):
+                    break  # chat not found or bot blocked: retrying will not help
             except requests.RequestException as e:
                 print("telegram retry", type(e).__name__)
             time.sleep(2)
+        ok_all = ok_all and sent
+    return ok_all
 
 
 def handle_updates(wait=0):
@@ -1253,14 +1291,19 @@ def send_digest(s, hours=26, only_unsent=True, email=False, telegram=True, mark=
             + (f"\n  {html.escape(sm)}" if sm else "") for t, ti, u, mo, sm in decl[:10]]
         lines[1:1] = dl
         sections.insert(0, ("Հայտարարագիր և գույք", f"{len(decl)} նյութ", decl[:10], ""))
+    delivered = 0
     if telegram:
         for c in tg_chats(s):
-            tg(c, "\n".join(lines))
+            delivered += bool(tg(c, "\n".join(lines)))
     if want_mail:
         total = sum(len(sec[2]) for sec in sections[1 if decl else 0:])
         body, text = email_digest(s, sections, date)
         for to in mail_to(s):
             send_email(to, f"MamulAI · {date} · " + (f"{total} նյութ Ձեր մասին" if total else "նոր հիշատակում չկա"), body, text)
+    if telegram and tg_chats(s) and not delivered:
+        print("digest: telegram not delivered for", s["id"])
+        tg(setting("admin_chat_id"), f"<b>Telegram ամփոփումը չհասավ</b>\n{html.escape(s.get('username') or str(s['id']))}։ Ստուգեք GitHub Actions-ի մատյանը։")
+        return  # keep the mentions unsent so the next digest includes them
     if ms and mark:
         sb_patch("mentions", "id=in.(" + ",".join(str(m["id"]) for m in ms) + ")", {"sent": True, "alerted": True})
 
@@ -1491,6 +1534,11 @@ if __name__ == "__main__":
             print("watch failed", type(e).__name__)
     elif mode == "digest":
         digest()
+    elif mode.startswith("resend"):  # resend:<id> - the last 26 hours again, Telegram only, nothing marked
+        sid = mode.partition(":")[2]
+        for s in sb_get("signups", f"id=eq.{int(sid)}&select=id,username,telegram_chat_id,email,names,notify,recipients"):
+            send_digest(s, hours=26, only_unsent=False, email=False, mark=False)
+            print("resent to", s["id"])
     elif mode == "weekly":
         weekly()
     elif mode == "geotest":  # Georgia pilot: read-only, nothing is written to the database
