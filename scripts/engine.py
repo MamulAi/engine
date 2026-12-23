@@ -20,6 +20,13 @@ UA = {"User-Agent": "MamulAI-monitor/1.0 (+https://mamulai.am)"}
 HERE = os.path.dirname(os.path.abspath(__file__))
 NOW = datetime.now(timezone.utc)
 SENT = {"pos": "Դրական", "neg": "Քննադատական", "neu": "Չեզոք"}
+# warning signs about how a story is written (judged per article, never as a verdict on the outlet)
+FLAGS = {"sensational": "Սենսացիոն վերնագիր", "unsourced": "Պնդումներ առանց աղբյուրի", "opinion": "Կարծիք, ոչ լուր"}
+
+
+def flag_note(m):
+    f = [FLAGS[x] for x in (m.get("flags") or []) if x in FLAGS]
+    return ("⚠️ " + " · ".join(f)) if f else ""
 AI_DOWN = ""
 
 
@@ -884,12 +891,16 @@ def ai_check(name, article):
               '"sentiment": "pos"|"neu"|"neg" (tone toward the monitored name), '
               '"summary": "1-2 sentence summary in Armenian of what the article says about them", '
               '"declaration": true|false (true only if the article is about their asset or interest declaration, property, '
-              'real estate, cars, income, salary, wealth, business shares, gifts, or checks of these by the Corruption Prevention Commission)}')
+              'real estate, cars, income, salary, wealth, business shares, gifts, or checks of these by the Corruption Prevention Commission), '
+              '"flags": [] (warning signs about how THIS article is written, only if clearly present: '
+              '"sensational" = the headline exaggerates or does not match the text, clickbait; '
+              '"unsourced" = it makes accusations or factual claims with no named source, document or evidence; '
+              '"opinion" = it is an opinion piece or column, not news reporting. Leave the list empty for ordinary reporting)}')
     for attempt in range(3):
         try:
             r = requests.post("https://api.anthropic.com/v1/messages", timeout=60, headers={
                 "x-api-key": AI_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-                json={"model": MODEL, "max_tokens": 300, "messages": [{"role": "user", "content": prompt}]})
+                json={"model": MODEL, "max_tokens": 350, "messages": [{"role": "user", "content": prompt}]})
             if r.status_code in (400, 401, 403) and re.search(r"credit|billing|api-key|authentication|permission", r.text, re.I):
                 AI_DOWN = f"{r.status_code}"
                 return None
@@ -944,7 +955,8 @@ def match_signup(s, hours=26, arts=None):
                        "summary": (res.get("summary") or "")[:600] if res else None,
                        "role": res.get("role") if res and res.get("role") in ("main", "secondary", "list") else None,
                        "confidence": int(conf) if isinstance(conf, (int, float)) else None,
-                       "topic": (res.get("topic") or ("decl" if res.get("declaration") is True else None)) if res else None}
+                       "topic": (res.get("topic") or ("decl" if res.get("declaration") is True else None)) if res else None,
+                       "flags": [x for x in (res.get("flags") or []) if x in FLAGS] if res and isinstance(res.get("flags"), list) else []}
                 sb_post("mentions", [row], upsert_on="signup_id,subject,article_id")
                 if res:
                     seen.setdefault(n["name"], []).append((toks, row))
@@ -1121,7 +1133,7 @@ def instant_alerts():
     if quiet_now():
         return
     since = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
-    ms = sb_get("mentions", f"created_at=gte.{since}&relevant=is.true&select=id,signup_id,subject,sentiment,role,alerted,summary,topic,"
+    ms = sb_get("mentions", f"created_at=gte.{since}&relevant=is.true&select=id,signup_id,subject,sentiment,role,alerted,summary,topic,flags,"
                             "articles(title,url,source)&order=id&limit=5000")
     if not ms:
         return
@@ -1164,7 +1176,8 @@ def instant_alerts():
                          + (f"\n{why}" if why else "")
                          + f"\n<a href=\"{html.escape(a.get('url', ''))}\">{html.escape((a.get('title') or '')[:200])}</a>"
                          + (f" <i>+{more} աղբյուր</i>" if more > 0 else "")
-                         + (f"\n{html.escape(lead['summary'])}" if lead.get("summary") else ""))
+                         + (f"\n{html.escape(lead['summary'])}" if lead.get("summary") else "")
+                         + (f"\n<i>{flag_note(lead)}</i>" if flag_note(lead) else ""))
         if lines:
             head = "<b>MamulAI · Նոր հիշատակում</b>" if len(lines) == 1 else f"<b>MamulAI · {len(lines)} նոր հիշատակում</b>"
             msg = (head + "\n\n" + "\n\n".join(lines[:10])
@@ -1312,7 +1325,7 @@ def send_digest(s, hours=26, only_unsent=True, email=False, telegram=True, mark=
         return
     since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
     ms = sb_get("mentions", f"signup_id=eq.{s['id']}{'&sent=eq.false' if only_unsent else ''}&created_at=gte.{since}&or=(relevant.is.true,relevant.is.null)"
-                            "&select=id,subject,sentiment,summary,role,topic,articles(title,url,source)&order=id")
+                            "&select=id,subject,sentiment,summary,role,topic,flags,articles(title,url,source)&order=id")
     date = (datetime.now(timezone.utc) + timedelta(hours=4)).strftime("%d.%m.%Y")
     lines = [f"<b>MamulAI · Մամուլը Ձեր մասին</b>\n{date}"]
     sections, decl = [], []
@@ -1334,10 +1347,12 @@ def send_digest(s, hours=26, only_unsent=True, email=False, telegram=True, mark=
             m = g[0]
             a = m.get("articles") or {}
             more = len({src_name((x.get("articles") or {}).get("source")) for x in g[1:]} - {src_name(a.get("source"))})
-            items.append((m["sentiment"], (a.get("title") or "")[:160], a.get("url", ""), more, m.get("summary") or ""))
+            note = flag_note(m)
+            items.append((m["sentiment"], (a.get("title") or "")[:160], a.get("url", ""), more, ((note + " · ") if note else "") + (m.get("summary") or "")))
             lines.append(f"• [{SENT.get(m['sentiment'], 'Չստուգված')}] <a href=\"{html.escape(a.get('url', ''))}\">{html.escape((a.get('title') or '')[:140])}</a>"
                          + (f" <i>+{more} աղբյուր</i>" if more else "")
-                         + (f"\n  {html.escape(m['summary'])}" if m.get("summary") else ""))
+                         + (f"\n  {html.escape(m['summary'])}" if m.get("summary") else "")
+                         + (f"\n  <i>{flag_note(m)}</i>" if flag_note(m) else ""))
         extra = f"…և ևս {len(groups) - 12} նյութ" if len(groups) > 12 else ""
         if extra:
             lines.append(extra)
