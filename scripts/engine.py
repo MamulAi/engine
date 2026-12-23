@@ -4,6 +4,7 @@ python engine.py collect  - every 30 min: Telegram commands, new sign-up alerts,
 python engine.py digest   - 08:00 Yerevan: morning summary to each approved subscriber
 """
 import base64, html, json, os, re, sys, time
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urljoin
 
@@ -1036,6 +1037,30 @@ def stories(ms):
     return [g["items"] for g in groups]
 
 
+def _ts(v):
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def spread_note(g):
+    """Who published a story first and how fast it spread to other outlets (from the articles' publication times)."""
+    arts = [(m.get("articles") or {}) for m in g]
+    arts = sorted((a for a in arts if _ts(a.get("published_at"))), key=lambda a: _ts(a["published_at"]))
+    names = []
+    for a in arts:
+        n = src_name(a.get("source"))
+        if n and n not in names:
+            names.append(n)
+    if len(names) < 2:
+        return ""
+    t0, t1 = _ts(arts[0]["published_at"]), _ts(arts[-1]["published_at"])
+    hrs = (t1 - t0).total_seconds() / 3600
+    span = "մեկ ժամվա ընթացքում" if hrs < 1 else f"{round(hrs)} ժամում" if hrs < 48 else f"{round(hrs / 24)} օրում"
+    return f"Առաջինը՝ {names[0]} ({(t0 + timedelta(hours=4)).strftime('%d.%m %H:%M')}), ապա ևս {len(names) - 1} աղբյուր {span}"
+
+
 _YT = None
 
 
@@ -1134,7 +1159,7 @@ def instant_alerts():
         return
     since = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
     ms = sb_get("mentions", f"created_at=gte.{since}&relevant=is.true&select=id,signup_id,subject,sentiment,role,alerted,summary,topic,flags,"
-                            "articles(title,url,source)&order=id&limit=5000")
+                            "articles(title,url,source,published_at)&order=id&limit=5000")
     if not ms:
         return
     subs = {s["id"]: s for s in sb_get("signups", "status=eq.approved&suspended=is.false&select=id,telegram_chat_id,notify,recipients")}
@@ -1177,7 +1202,8 @@ def instant_alerts():
                          + f"\n<a href=\"{html.escape(a.get('url', ''))}\">{html.escape((a.get('title') or '')[:200])}</a>"
                          + (f" <i>+{more} աղբյուր</i>" if more > 0 else "")
                          + (f"\n{html.escape(lead['summary'])}" if lead.get("summary") else "")
-                         + (f"\n<i>{flag_note(lead)}</i>" if flag_note(lead) else ""))
+                         + (f"\n<i>{flag_note(lead)}</i>" if flag_note(lead) else "")
+                         + (f"\n<i>{html.escape(spread_note(g))}</i>" if spread_note(g) else ""))
         if lines:
             head = "<b>MamulAI · Նոր հիշատակում</b>" if len(lines) == 1 else f"<b>MamulAI · {len(lines)} նոր հիշատակում</b>"
             msg = (head + "\n\n" + "\n\n".join(lines[:10])
@@ -1191,6 +1217,47 @@ def instant_alerts():
                       a.get("title") or "Նոր հիշատակում", tag=f"alert-{sid}")
         if done:
             sb_patch("mentions", "id=in.(" + ",".join(str(m["id"]) for m in done) + ")", {"alerted": True})
+
+
+def spike_alerts():
+    """Crisis signal: tell a subscriber when mentions of them suddenly jump far above their usual level.
+    Last 6 hours vs the average 6-hour window of the previous 14 days; at most once a day per subscriber."""
+    if quiet_now():
+        return
+    now = datetime.now(timezone.utc)
+    ms = sb_get("mentions", f"created_at=gte.{(now - timedelta(days=14, hours=6)).isoformat()}&relevant=is.true"
+                            "&select=signup_id,subject,created_at,articles(title,url,source)&order=id&limit=20000")
+    if not ms:
+        return
+    subs = {s["id"]: s for s in sb_get("signups", "status=eq.approved&suspended=is.false&select=id,telegram_chat_id,notify,recipients")}
+    pushes = push_subs()
+    cut = now - timedelta(hours=6)
+    for sid in {m["signup_id"] for m in ms}:
+        s = subs.get(sid)
+        if not s or not (tg_chats(s) or pushes.get(sid)) or (s.get("notify") or {}).get("instant") is False:
+            continue
+        recent = [m for m in ms if m["signup_id"] == sid and (_ts(m["created_at"]) or now) >= cut]
+        base = sum(1 for m in ms if m["signup_id"] == sid and (_ts(m["created_at"]) or now) < cut) / 56  # 14 days = 56 windows
+        n = len(recent)
+        if n < 6 or n < 3 * base + 3:
+            continue
+        last = setting(f"spike_{sid}")
+        if last and now.timestamp() - float(last) < 86400:
+            continue
+        top = Counter(src_name((m.get("articles") or {}).get("source")) for m in recent).most_common(3)
+        lead = max(stories(recent), key=len)
+        a = lead[0].get("articles") or {}
+        msg = ("📈 <b>MamulAI · Հիշատակումների կտրուկ աճ</b>\n\n"
+               f"Վերջին 6 ժամում Ձեր մասին գտնվել է <b>{n}</b> հիշատակում, մինչդեռ սովորաբար 6 ժամում լինում է մոտ {max(1, round(base))}։\n\n"
+               + "Ամենաշատը գրում են՝ " + ", ".join(f"{html.escape(k)} ({v})" for k, v in top if k) + "\n"
+               + f"Ամենատարածված թեման՝ <a href=\"{html.escape(a.get('url', ''))}\">{html.escape((a.get('title') or '')[:200])}</a>"
+               + (f" ({len(lead)} հիշատակում)" if len(lead) > 1 else "")
+               + "\n\nԲոլոր նյութերը՝ https://mamulai.am/cabinet.html")
+        for c in tg_chats(s):
+            tg(c, msg)
+        send_push(pushes.get(sid), "Հիշատակումների կտրուկ աճ", f"{n} հիշատակում վերջին 6 ժամում", tag=f"spike-{sid}")
+        setting(f"spike_{sid}", now.timestamp())
+        print("spike alert", sid, n, round(base, 1))
 
 
 # ---------- Email (Brevo) ----------
@@ -1325,7 +1392,7 @@ def send_digest(s, hours=26, only_unsent=True, email=False, telegram=True, mark=
         return
     since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
     ms = sb_get("mentions", f"signup_id=eq.{s['id']}{'&sent=eq.false' if only_unsent else ''}&created_at=gte.{since}&or=(relevant.is.true,relevant.is.null)"
-                            "&select=id,subject,sentiment,summary,role,topic,flags,articles(title,url,source)&order=id")
+                            "&select=id,subject,sentiment,summary,role,topic,flags,articles(title,url,source,published_at)&order=id")
     date = (datetime.now(timezone.utc) + timedelta(hours=4)).strftime("%d.%m.%Y")
     lines = [f"<b>MamulAI · Մամուլը Ձեր մասին</b>\n{date}"]
     sections, decl = [], []
@@ -1347,12 +1414,13 @@ def send_digest(s, hours=26, only_unsent=True, email=False, telegram=True, mark=
             m = g[0]
             a = m.get("articles") or {}
             more = len({src_name((x.get("articles") or {}).get("source")) for x in g[1:]} - {src_name(a.get("source"))})
-            note = flag_note(m)
+            note = " · ".join(x for x in (flag_note(m), spread_note(g)) if x)
             items.append((m["sentiment"], (a.get("title") or "")[:160], a.get("url", ""), more, ((note + " · ") if note else "") + (m.get("summary") or "")))
             lines.append(f"• [{SENT.get(m['sentiment'], 'Չստուգված')}] <a href=\"{html.escape(a.get('url', ''))}\">{html.escape((a.get('title') or '')[:140])}</a>"
                          + (f" <i>+{more} աղբյուր</i>" if more else "")
                          + (f"\n  {html.escape(m['summary'])}" if m.get("summary") else "")
-                         + (f"\n  <i>{flag_note(m)}</i>" if flag_note(m) else ""))
+                         + (f"\n  <i>{flag_note(m)}</i>" if flag_note(m) else "")
+                         + (f"\n  <i>{html.escape(spread_note(g))}</i>" if spread_note(g) else ""))
         extra = f"…և ևս {len(groups) - 12} նյութ" if len(groups) > 12 else ""
         if extra:
             lines.append(extra)
@@ -1591,7 +1659,7 @@ def watch_collect():
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "collect"
     if mode == "collect":
-        for step in (alert_new_signups, collect_articles, match_mentions, instant_alerts):
+        for step in (alert_new_signups, collect_articles, match_mentions, instant_alerts, spike_alerts):
             try:
                 step()
             except Exception as e:  # keep the other steps running
