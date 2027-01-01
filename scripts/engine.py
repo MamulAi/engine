@@ -1339,8 +1339,11 @@ def email_digest(s, sections, date):
             f'<div style="max-width:620px;margin:0 auto;background:#fff;border:1px solid #e4e2db;border-radius:14px;padding:24px">'
             f'<div style="font:800 22px Georgia,serif"><span style="background:#ffdf2e;padding:1px 7px">Մամուլ</span> AI</div>'
             f'<div style="font-size:13px;color:#5f5f5f;margin-top:6px">Մամուլը Ձեր մասին · {date}</div>{"".join(blocks)}'
-            f'<p style="margin-top:26px"><a href="{SITE}/cabinet.html" style="background:#ffdf2e;color:#111;border:1px solid #111;'
-            f'border-radius:999px;padding:10px 18px;text-decoration:none;font-weight:700">Բոլոր նյութերը Ձեր անձնական էջում</a></p>'
+            # button as a one-cell table: mail apps (Gmail on phones) break a padded inline link across lines
+            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top:26px"><tr>'
+            f'<td style="background:#ffdf2e;border:1px solid #111;border-radius:999px">'
+            f'<a href="{SITE}/cabinet.html" style="display:inline-block;padding:11px 20px;color:#111;text-decoration:none;'
+            f'font-weight:700;font-size:15px;line-height:20px">Բացել անձնական էջը</a></td></tr></table>'
             f'<p style="font-size:12px;color:#888;margin-top:20px">Այս նամակը ստանում եք, որովհետև բաժանորդագրված եք MamulAI-ին։ '
             f'Email-ով ամփոփումներն անջատելու համար բացեք <a href="{SITE}/cabinet.html" style="color:#888">անձնական էջի</a> կարգավորումները։</p></div></div>')
     text.append(f"Բոլոր նյութերը՝ {SITE}/cabinet.html")
